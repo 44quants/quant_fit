@@ -1169,15 +1169,17 @@ const abar = (f, w = 20) => {
 };
 const npRow = (k, v, cls = '') =>
   `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
-const npSeg = (name, part, gb, cap) => {
-  const label = name ? dispName(name) : part;
-  const pt = name ? part : '';
+const npSeg = (name, part, gb, cap, cont = false) => {
+  const label = cont ? '' : (name ? dispName(name) : part);
+  const pt = cont
+    ? `<span style="color:${colorFor(name)}">└─</span> ${esc(part)}`
+    : esc(name ? part : '');
   return `<div class="np-seg"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
-    + `<span class="pt">${esc(pt)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
+    + `<span class="pt">${pt}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
     + `<span class="gb">${fmtSize(gb)}</span></div>`;
 };
 // group segment rows by model: the name prints once, continuation rows
-// indent and show just the part label (host/experts/weights/kv/...)
+// get a tree-child marker (└─) with just the part label
 const npSegs = (segs, cap) => {
   const byM = new Map();
   for (const sg of segs) {
@@ -1186,7 +1188,7 @@ const npSegs = (segs, cap) => {
     byM.get(k).push(sg);
   }
   return [...byM.values()].map(list =>
-    list.map((sg, i) => npSeg(i === 0 ? sg.model : '', sg.part, sg.gb, cap)).join('')
+    list.map((sg, i) => npSeg(sg.model, sg.part, sg.gb, cap, i > 0)).join('')
   ).join('');
 };
 
