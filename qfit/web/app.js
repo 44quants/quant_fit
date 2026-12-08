@@ -1251,19 +1251,30 @@ function nodePopContent(sel) {
     out.title = `MODEL STORE · ${esc(hw.ollama_models_dir || '~/.ollama')}`;
     out.body = npRow('disk', `<span class="nb">${abar(used / Math.max(1, tot))}</span> ${fmtSize(used)} / ${fmtSize(tot)}`)
       + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok');
-    const inst = [...(S.models || [])].sort((a, b) => b.size_gb - a.size_gb);
-    if (inst.length) {
-      const shown = inst.slice(0, 10);
-      out.body += `<div class="np-sec">▸ installed — ${inst.length} models · Σ ${fmtSizeDec(inst.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
-      for (const m of shown) out.body += npRow(esc(m.name.split(':')[0]), fmtSizeDec(m.size_gb));
-      if (inst.length > shown.length)
-        out.body += npRow(`+${inst.length - shown.length} more`, fmtSizeDec(inst.slice(shown.length).reduce((a, m) => a + (m.size_gb || 0), 0)), 'dim');
-    }
+    const inst = S.models || [];
+    if (inst.length)
+      out.body += npRow('models', `${inst.length} installed · Σ ${fmtSizeDec(inst.reduce((a, m) => a + (m.size_gb || 0), 0))}`, 'dim');
     const pulling = Object.entries(S.pulls || {})
       .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pulling.length)
       out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
         npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn')).join('');
+    const envLbl = {
+      OLLAMA_HOST: 'host', OLLAMA_MODELS: 'models dir',
+      OLLAMA_KEEP_ALIVE: 'keep_alive', OLLAMA_LOAD_TIMEOUT: 'load timeout',
+      OLLAMA_NUM_PARALLEL: 'num_parallel', OLLAMA_MAX_LOADED_MODELS: 'max loaded',
+      OLLAMA_MAX_QUEUE: 'max queue', OLLAMA_CONTEXT_LENGTH: 'ctx cap',
+      OLLAMA_KV_CACHE_TYPE: 'kv cache', OLLAMA_FLASH_ATTENTION: 'flash attn',
+      OLLAMA_GPU_OVERHEAD: 'gpu overhead', OLLAMA_SCHED_SPREAD: 'sched spread',
+      OLLAMA_DEBUG: 'debug', OLLAMA_NOHISTORY: 'nohistory', OLLAMA_NOPRUNE: 'noprune' };
+    const envRows = Object.entries(env)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => npRow(envLbl[k] || k.replace(/^OLLAMA_/, '').toLowerCase(),
+        esc(k === 'OLLAMA_CONTEXT_LENGTH' ? Number(v).toLocaleString() + ' tok' : v), 'dim'))
+      .join('');
+    if (envRows)
+      out.body += `<div class="np-sec">▸ ollama server — v${esc(hw.ollama_version || '?')}${hw.ollama_up ? '' : ' · DOWN'}</div>`
+        + envRows;
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
