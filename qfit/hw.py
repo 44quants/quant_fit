@@ -47,6 +47,10 @@ class Hardware:
     cpu_name: str = ""
     cpu_cores: int = 0
     cpu_threads: int = 0
+    cpu_pct: float = 0.0          # instantaneous utilisation 0-100
+    load1: float = 0.0
+    load5: float = 0.0
+    load15: float = 0.0
     os_name: str = ""
     ollama_models_dir: str = ""
     disk_free_gb: float = 0.0
@@ -191,6 +195,34 @@ def _cpu() -> tuple[str, int, int]:
     return name, cores or threads, threads
 
 
+_prev_stat: tuple[int, int] | None = None   # (busy, total) jiffies
+
+
+def _cpu_load() -> tuple[float, tuple[float, float, float]]:
+    """(instant busy %, load1/5/15). /proc/stat delta vs previous call;
+    first call falls back to since-boot busy%."""
+    global _prev_stat
+    pct = 0.0
+    try:
+        parts = Path("/proc/stat").read_text().splitlines()[0].split()
+        vals = [int(v) for v in parts[1:]]
+        idle = vals[3] + vals[4]            # idle + iowait
+        total = sum(vals)
+        busy = total - idle
+        if _prev_stat and total > _prev_stat[1]:
+            pct = 100.0 * (busy - _prev_stat[0]) / (total - _prev_stat[1])
+        elif total:
+            pct = 100.0 * busy / total
+        _prev_stat = (busy, total)
+    except (OSError, IndexError, ValueError):
+        pass
+    try:
+        la = os.getloadavg()
+    except OSError:
+        la = (0.0, 0.0, 0.0)
+    return round(pct, 1), tuple(round(x, 2) for x in la)
+
+
 def _ollama_env(conf_path: str) -> dict[str, str]:
     """Server env vars from /etc/ollama.conf (world-readable on most setups)."""
     env: dict[str, str] = {}
@@ -220,6 +252,7 @@ def detect(cfg: Config | None = None) -> Hardware:
     hw.ram_total_gb, hw.ram_used_gb = _meminfo()
     hw.ram_total_gb, hw.ram_used_gb = round(hw.ram_total_gb, 1), round(hw.ram_used_gb, 1)
     hw.cpu_name, hw.cpu_cores, hw.cpu_threads = _cpu()
+    hw.cpu_pct, (hw.load1, hw.load5, hw.load15) = _cpu_load()
     hw.os_name = f"{platform.system()} {platform.release()}".strip()
     env = _ollama_env(cfg.ollama_conf)
     models_dir = env.get("OLLAMA_MODELS", "")

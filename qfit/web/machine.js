@@ -145,6 +145,14 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const cpuName = (hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)| CPU/g, '').replace(/@.*/, '').trim();
   wrapText(cpu, cpuName, cpuW / 2, 80, cpuW - 30, 'mch-cap', 'middle');
   txt(cpu, cpuW / 2, cpuH - 24, `${hw.cpu_cores || '?'}c · ${hw.cpu_threads || '?'}t`, 'mch-label', 'middle');
+  // live utilisation: % right-aligned on the cores line, thin bar under it
+  const lbX = 22, lbW = cpuW - 44, lbY = cpuH - 13, lbF = Math.min(1, (hw.cpu_pct || 0) / 100);
+  txt(cpu, lbX + lbW, cpuH - 24, `${(hw.cpu_pct || 0).toFixed(0)}%`, 'mch-cap', 'end')
+    .style.fill = lbF > .85 ? 'var(--red)' : lbF > .6 ? 'var(--yellow)' : 'var(--accent)';
+  el('rect', { x: lbX, y: lbY, width: lbW, height: 4, rx: 2, class: 'bar-track' }, cpu);
+  if (lbF > 0)
+    el('rect', { x: lbX, y: lbY, width: lbW * lbF, height: 4, rx: 2,
+                 fill: lbF > .85 ? 'var(--red)' : lbF > .6 ? 'var(--yellow)' : 'var(--accent)' }, cpu);
   // CPU offload badge — models whose layers spilled into RAM
   const cpuSegs = (ram?.segments || []).filter(s => s.part === 'weights' || s.part === 'kv');
   if (cpuSegs.length) {

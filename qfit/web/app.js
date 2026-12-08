@@ -881,6 +881,13 @@ function liveSlots() {
   return slots;
 }
 const curSlots = () => S.live ? liveSlots() : (S.plan?.slots || []);
+const until = iso => {
+  if (!iso) return '—';
+  const ms = new Date(iso) - Date.now();
+  if (ms > 30 * 864e5 || ms <= 0) return ms <= 0 ? 'expired' : '∞ kept';
+  const m = Math.round(ms / 6e4);
+  return m < 90 ? `in ${m}m` : `in ${Math.round(m / 60)}h`;
+};
 // live model set → editable loadout specs (the "capture into sim" path)
 const liveSpecs = (exclude) => (S.ps || [])
   .filter(m => !exclude || !exclude(m))
@@ -897,7 +904,7 @@ function enterLive() {
   })();
   clearInterval(S.liveTimer);
   S.liveTimer = setInterval(async () => {
-    await loadModels().catch(() => {});
+    await Promise.all([loadHw(), loadModels()]).catch(() => {});
     renderMachine(); renderLoadout(); renderPalette();
   }, 4000);
 }
@@ -940,6 +947,7 @@ function renderLive() {
       + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
       + `<div class="llr"><span>processor</span><b>${esc(m.processor || '—')}</b></div>`
       + `<div class="llr"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
+      + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);
@@ -1176,7 +1184,11 @@ function nodePopContent(sel) {
         + off.map(m => npRow(esc(m.name.split(':')[0]), esc(m.placement), 'warn')).join('');
   } else if (sel.kind === 'cpu') {
     out.title = `CPU · ${esc((hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)/g, ''))}`;
+    const cp = hw.cpu_pct || 0;
     out.body = npRow('silicon', `${hw.cpu_cores || '?'} cores · ${hw.cpu_threads || '?'} threads`)
+      + npRow('load', `<span class="nb">${abar(cp / 100)}</span> ${cp.toFixed(0)}%`,
+          cp > 85 ? 'bad' : cp > 60 ? 'warn' : 'ok')
+      + npRow('loadavg', `${(hw.load1 ?? 0).toFixed(2)} · ${(hw.load5 ?? 0).toFixed(2)} · ${(hw.load15 ?? 0).toFixed(2)}`, 'dim')
       + npRow('kernel', esc(hw.os_name || ''), 'dim')
       + npRow('clock', esc((hw.cpu_name || '').match(/@\s*[\d.]+GHz/)?.[0]?.replace('@', '').trim() || '—'));
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
