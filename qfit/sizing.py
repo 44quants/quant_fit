@@ -241,7 +241,9 @@ def plan(models: list[ModelReq], hw: Hardware,
                     if layer_gb > 0 else 0.0
                 if frac >= 0.999:
                     _place_spread(m, usable, 1.0)
-                    placement = "split " + "+".join(f"gpu{s.index}" for s in usable)
+                    placement = (f"gpu{usable[0].index}" if len(usable) == 1
+                                 else "split " + "+".join(
+                                     f"gpu{s.index}" for s in usable))
                 elif frac > 0.005:
                     _place_spread(m, usable, frac)
                     rest = 1 - frac

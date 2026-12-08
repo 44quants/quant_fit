@@ -120,7 +120,7 @@ async function replan() {
 }
 
 // ------------------------------------------------------------------ palette
-function modelCard(m) {
+function modelCard(m, aliases = []) {
   const inLoad = S.loadout.some(l => l.name === m.name);
   const c = H('div', 'mcard' + (inLoad ? ' in-load' : ''));
   c.innerHTML = `
@@ -134,6 +134,7 @@ function modelCard(m) {
   const bits = [m.name, `${m.size_gb} GB`];
   if (m.quant) bits.push(m.quant);
   if (m.param_size) bits.push(m.param_size);
+  if (aliases.length) bits.push('same weights as ' + aliases.join(', '));
   if (m.loaded) bits.push('resident in ollama');
   c.setAttribute('data-tip', bits.join(' · ') + ' — click or drag onto the machine');
   attachDrag(c, { name: m.name });
@@ -207,6 +208,11 @@ function renderPalette() {
     }
     // group ctx-variants of the same family — qwen4-256k + qwen4-1m → 'qwen4'
     const fam = n => n.split(':')[0].replace(/-\d+[km]$/i, '');
+    // ctx suffix → native window guess, picks the most capable variant
+    const ctxVal = n => {
+      const m = n.split(':')[0].match(/-(\d+)([km])$/i);
+      return m ? +m[1] * (m[2].toLowerCase() === 'm' ? 1024 : 1) : 0;
+    };
     const groups = new Map();
     for (const m of S.models) {
       const f = fam(m.name);
@@ -214,13 +220,28 @@ function renderPalette() {
       groups.get(f).push(m);
     }
     for (const [f, ms] of groups) {
-      if (ms.length > 1) {
+      // same weights, different baked ctx (qwen4-256k ≡ qwen4-1m) → ONE
+      // card; distinct quants/sizes (smollm2 135m vs 360m) stay separate
+      const uniq = new Map();
+      for (const m of ms) {
+        const k = `${m.size_gb}|${m.quant}`;
+        const prev = uniq.get(k);
+        if (!prev) { uniq.set(k, { m, aliases: [] }); }
+        else {
+          if (ctxVal(m.name) > ctxVal(prev.m.name)) {
+            uniq.set(k, { m, aliases: [...prev.aliases, prev.m.name] });
+          } else prev.aliases.push(m.name);
+        }
+      }
+      const cards = [...uniq.values()].map(({ m, aliases }) =>
+        modelCard(m, aliases));
+      if (cards.length > 1) {
         const g = H('div', 'pal-group');
-        g.appendChild(H('h5', null, `${esc(f)} <span class="dim">${ms.length} variants</span>`));
-        for (const m of ms) g.appendChild(modelCard(m));
+        g.appendChild(H('h5', null, `${esc(f)} <span class="dim">${cards.length} variants</span>`));
+        for (const c of cards) g.appendChild(c);
         body.appendChild(g);
       } else {
-        body.appendChild(modelCard(ms[0]));
+        body.appendChild(cards[0]);
       }
     }
   } else {
@@ -562,8 +583,16 @@ function loadoutCard(l, planned) {
       .map(([p, g]) => `<span>${p} ${fmtGB(g)}</span>`).join('')
       + `<span style="margin-left:auto;color:${'var(--accent)'}">${esc(planned.placement)}</span>`;
     body.appendChild(leg);
-    for (const w of planned.warnings || [])
-      body.appendChild(H('div', 'lm-warn', '⚠ ' + esc(w)));
+    const warns = planned.warnings || [];
+    if (warns.length) {
+      const nb = H('div', 'lm-notes');
+      for (const w of warns) {
+        const isWarn = /exceed|clamp|over capacity|won't fit/i.test(w);
+        nb.appendChild(H('div', 'lm-note' + (isWarn ? ' warn' : ''),
+          (isWarn ? '⚠ ' : 'ℹ ') + esc(w)));
+      }
+      body.appendChild(nb);
+    }
   }
   if (l.downloaded === false) {
     const pg = S.pulls[l.name];
@@ -587,6 +616,8 @@ function renderLoadout() {
   const body = $('#loadout-body');
   if (!body) return;
   body.innerHTML = '';
+  const hint = $('#loadout-hint');
+  if (hint) hint.style.display = S.loadout.length ? 'none' : '';
   if (!S.loadout.length) {
     body.innerHTML = `<div class="loc-empty"><span class="big">▣</span>
       drop models here to see<br>how they'd fit</div>`;
@@ -722,58 +753,65 @@ async function startVerify() {
 
 async function renderVerifyView(root) {
   root.innerHTML = `<div class="verify-wrap">
-    <div class="page-head"><h1>Verify <span class="sub">predicted vs measured</span></h1>
-      <span class="grow"></span>
-      <button id="v-refresh">refresh</button></div>
+    <div class="page-head"><h1>Verify <span class="sub">predicted vs measured — updates live</span></h1></div>
     <div class="vlive hidden" id="vlive">
       <h2>live</h2><div class="vlive-log" id="vlive-log"></div>
     </div>
-    <div id="vlist"></div>
+    <div class="vgrid" id="vlist"></div>
   </div>`;
-  $('#v-refresh').addEventListener('click', () => renderVerifyView(root));
   const d = await api('/api/verifications');
   const box = $('#vlist');
   for (const v of (d.items || [])) {
-    const card = H('div', 'card');
-    card.style.marginBottom = '10px';
-    const when = new Date(v.ts * 1000).toLocaleString();
     const models = v.results.models || [];
     const avg = v.results.avg_abs_error_pct;
+    const when = new Date(v.ts * 1000);
+    const names = models.map(r => r.name);
+    const card = H('div', 'vcard');
     card.innerHTML = `
-      <div style="display:flex;align-items:baseline;gap:10px;cursor:pointer" class="v-head">
-        <b class="mono">#${v.id}</b><span class="dim">${when}</span>
-        <span class="grow" style="flex:1"></span>
-        ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">avg |err| ${avg}%</span>` : ''}
+      <div class="v-head">
+        ${names.map(n => `<span class="v-model" data-tip="${esc(n)}">${esc(n.split(':')[0])}</span>`).join('')}
+        <span class="grow"></span>
+        ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">±${avg}%</span>` : ''}
       </div>
-      <div class="v-detail" style="display:none;margin-top:10px"></div>`;
+      <div class="v-sub dim">${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · #${v.id} · click to expand</div>
+      <div class="v-detail"></div>`;
     const det = card.querySelector('.v-detail');
-    card.querySelector('.v-head').addEventListener('click', () => {
-      det.style.display = det.style.display === 'none' ? 'block' : 'none';
-    });
-    let rows = models.map(r => {
-      const a = r.actual || {};
-      const err = r.error_pct;
-      const errCls = err == null ? '' : Math.abs(err) < 8 ? 'delta-ok' : Math.abs(err) < 20 ? 'delta-warn' : 'delta-bad';
+    card.querySelector('.v-head').addEventListener('click', () =>
+      card.classList.toggle('open'));
+    card.querySelector('.v-sub').addEventListener('click', () =>
+      card.classList.toggle('open'));
+    const rows = models.map(r => {
+      const a = r.actual || {}, p = r.predicted || {};
+      const err = r.error_pct, rerr = r.ram_error_pct;
+      const cls = e => e == null ? '' : Math.abs(e) < 8 ? 'delta-ok' : Math.abs(e) < 20 ? 'delta-warn' : 'delta-bad';
       const gpuD = Object.entries(a.gpu_delta || {}).map(([i, g]) => `gpu${i} +${g}`).join(' ');
+      const note = [r.note, r.error].filter(Boolean).join(' — ');
       return `<tr>
-        <td class="mono">${esc(r.name)}</td>
+        <td class="mono" data-tip="${esc(r.name)}">${esc(r.name.split(':')[0])}<span class="dim">:${esc(r.name.split(':')[1] || '')}</span></td>
         <td class="num">${r.ctx ? fmtCtx(r.ctx) : ''}</td>
-        <td class="num">${r.predicted?.vram_gb ?? '?'}</td>
+        <td class="num">${p.vram_gb ?? '?'}</td>
         <td class="num">${a.vram_gb ?? '—'}</td>
-        <td class="num ${errCls}">${err != null ? (err > 0 ? '+' : '') + err + '%' : '—'}</td>
-        <td class="mono" style="font-size:11px">${esc(a.processor || r.error || '')}</td>
-        <td class="dim" style="font-size:10.5px">${esc(gpuD)}</td>
+        <td class="num ${cls(err)}">${err != null ? (err > 0 ? '+' : '') + err + '%' : '—'}</td>
+        <td class="num">${p.ram_gb ?? '?'}</td>
+        <td class="num">${a.ram_gb ?? '—'}</td>
+        <td class="num ${cls(rerr)}">${rerr != null ? (rerr > 0 ? '+' : '') + rerr + '%' : '—'}</td>
+        <td class="mono" style="font-size:11px">${esc(a.processor || '')}</td>
+        <td class="dim" style="font-size:10.5px">${esc(gpuD)}${note ? `<div class="dim">${esc(note)}</div>` : ''}</td>
       </tr>`;
     }).join('');
     det.innerHTML = `<table><thead><tr>
-      <th>model</th><th class="num">ctx</th><th class="num">pred vram GiB</th>
-      <th class="num">actual GiB</th><th class="num">err</th><th>processor</th><th>gpu delta</th>
+      <th>model</th><th class="num">ctx</th>
+      <th class="num">vram GiB</th><th class="num">actual</th><th class="num">err</th>
+      <th class="num">ram GiB</th><th class="num">actual</th><th class="num">err</th>
+      <th>processor</th><th>gpu Δ / notes</th>
       </tr></thead><tbody>${rows}</tbody></table>`;
-    card.appendChild(det);
     box.appendChild(card);
   }
   if (!(d.items || []).length)
-    box.innerHTML = '<div class="card dim" style="padding:30px;text-align:center">no verifications yet — build a loadout and hit ⚡</div>';
+    box.innerHTML = `<div class="vblank">
+      <img src="/logo.svg" alt="">
+      <div class="blank-title">no verifications yet</div>
+      <div class="dim">build a loadout and hit ⚡ test on hardware</div></div>`;
   pollVerifyStatus();
 }
 
@@ -821,7 +859,7 @@ function viewFit(root) {
       </div>
       <div class="loadout">
         <div class="loadout-head">
-          <h2>loadout <span class="dim" style="font-weight:400">· drag here or onto the machine</span></h2>
+          <h2>loadout <span class="dim" id="loadout-hint" style="font-weight:400">· drag here or onto the machine</span></h2>
         </div>
         <div class="loadout-body" id="loadout-body"></div>
         <div class="loadout-foot" id="loadout-foot"></div>

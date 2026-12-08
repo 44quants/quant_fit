@@ -306,3 +306,35 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   .pal { width: 100%; max-height: 34%; border-right: none; border-bottom: 1px solid var(--line); }
   .loadout { width: 100%; max-height: 45%; border-left: none; border-top: 1px solid var(--line); }
 }
+
+/* ---------- loadout notes + verify tiles ---------- */
+.lm-notes { margin-top: 6px; max-height: 62px; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px;
+  background: rgba(255,255,255,.015); }
+.lm-note { font-size: 10.5px; font-family: var(--mono); color: var(--dim);
+  padding: 2px 0; line-height: 1.45; }
+.lm-note.warn { color: var(--yellow); }
+
+.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 10px; }
+.vcard { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r);
+  padding: 12px 14px; transition: border-color .15s; }
+.vcard:hover { border-color: var(--line2); }
+.vcard .v-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; cursor: pointer; }
+.v-model { font-family: var(--mono); font-size: 12.5px; font-weight: 600;
+  color: var(--fg); background: rgba(94,234,212,.08); border: 1px solid rgba(94,234,212,.22);
+  border-radius: 6px; padding: 3px 9px; }
+.vcard .v-sub { font-size: 10.5px; margin-top: 7px; cursor: pointer; }
+.vcard .v-detail { display: none; margin-top: 10px; overflow-x: auto; }
+.vcard.open .v-detail { display: block; }
+.vcard table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.vcard th { text-align: left; font-weight: 500; color: var(--dim); font-size: 10px;
+  text-transform: uppercase; letter-spacing: .05em; padding: 4px 8px 4px 0;
+  border-bottom: 1px solid var(--line); }
+.vcard td { padding: 4px 8px 4px 0; border-bottom: 1px solid rgba(255,255,255,.03); }
+.vcard td.num, .vcard th.num { text-align: right; }
+
+.vblank { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 90px 20px; text-align: center; }
+.vblank img { width: 130px; opacity: .14; filter: grayscale(30%); margin-bottom: 6px; }
+.vblank .blank-title { font-weight: 600; font-size: 13px; }
+.vblank .dim { font-size: 11.5px; }

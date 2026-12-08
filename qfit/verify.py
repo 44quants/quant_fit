@@ -1,7 +1,8 @@
 """Verify predictions against reality — actually load the models in ollama,
-read back `ollama ps` + nvidia-smi deltas, and score the prediction."""
+read back `ollama ps` + nvidia-smi deltas + runner RSS, and score it."""
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -26,6 +27,33 @@ def _gpu_used(ollama_url_note=None) -> dict[int, float]:
         return {}
 
 
+_RUNNER_COMMS = ("ollama", "llama-server", "llama_server",
+                 "rocm", "runner")
+
+
+def _ollama_rss_gb() -> float:
+    """Resident memory of ollama + llama runner processes. CPU-mapped
+    weights are lazily-faulted mmap — RSS is a *lower bound* that grows
+    as real inference touches pages."""
+    total = 0.0
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f'/proc/{pid}/comm') as f:
+                comm = f.read().strip()
+            if not any(c in comm for c in _RUNNER_COMMS):
+                continue
+            with open(f'/proc/{pid}/status') as f:
+                for line in f:
+                    if line.startswith('VmRSS:'):
+                        total += float(line.split()[1])
+                        break
+        except (OSError, UnicodeDecodeError):
+            continue
+    return round(total / 1024**2, 2)
+
+
 def verify(models: list[ModelReq], predictions: dict[str, dict],
            ollama: OllamaClient,
            event: Callable[[VerifyEvent], None] | None = None,
@@ -36,7 +64,9 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
     results: dict[str, Any] = {"models": [], "ts": time.time()}
 
     base_gpu = _gpu_used()
-    ev(VerifyEvent("phase", msg="baseline snapshot", data={"gpu_used": base_gpu}))
+    last_ram = _ollama_rss_gb()
+    ev(VerifyEvent("phase", msg="baseline snapshot",
+                   data={"gpu_used": base_gpu, "rss_gb": last_ram}))
     pre_ps = {m["name"]: m for m in ollama.ps()}
 
     loaded: list[str] = []
@@ -45,6 +75,7 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
         rec: dict[str, Any] = {"name": name, "ctx": m.ctx,
                                "kv_type": m.kv_type,
                                "predicted": predictions.get(name, {})}
+        did_load = False
         try:
             if name not in pre_ps:
                 if not m.downloaded:
@@ -69,12 +100,17 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
                             timeout_s=600)
                 time.sleep(0.8)
                 loaded.append(name)
+                did_load = True
 
             ps = {p["name"]: p for p in ollama.ps()}
             psr = ps.get(name) or ps.get(registry_name(name))
             gpu_now = _gpu_used()
             delta = {i: round(gpu_now.get(i, 0) - base_gpu.get(i, 0), 2)
                      for i in gpu_now}
+            ram_now = _ollama_rss_gb()
+            # this model's own RAM footprint = RSS growth since last load
+            ram_delta = round(ram_now - last_ram, 2) if did_load else None
+            last_ram = ram_now
             if psr:
                 ps_vram = psr.get("size_vram", 0) / 1024**3
                 actual_total = psr.get("size", 0) / 1024**3
@@ -95,16 +131,31 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
                     "context_length": psr.get("context_length"),
                     "gpu_delta": delta,
                 }
+                if ram_delta is not None:
+                    rec["actual"]["ram_gb"] = ram_delta
+                    pred_ram = rec["predicted"].get("ram_gb")
+                    if pred_ram and pred_ram > 0.2:
+                        rec["ram_error_pct"] = round(
+                            100 * (ram_delta - pred_ram) / pred_ram, 1)
+                    if (rec["predicted"].get("ram_gb") or 0) - ram_delta > 2:
+                        rec.setdefault("note",
+                            "RAM prediction counts CPU-mapped buffer "
+                            "reservations; RSS faults pages lazily — "
+                            "resident grows with real inference")
                 if under:
-                    rec["note"] = ("ollama ps under-reports VRAM for this "
-                                   "arch — scored vs nvidia-smi Δ "
-                                   f"{smi_vram:.1f} GiB")
+                    under_note = ("ollama ps under-reports VRAM for this "
+                                  "arch — scored vs nvidia-smi Δ "
+                                  f"{smi_vram:.1f} GiB")
+                    rec["note"] = (rec["note"] + " · " + under_note
+                                   if rec.get("note") else under_note)
                 pred_vram = rec["predicted"].get("vram_gb")
                 if pred_vram:
                     err = 100 * (actual_vram - pred_vram) / pred_vram
                     rec["error_pct"] = round(err, 1)
+                ram_txt = (f" · ram {ram_delta:.1f} GiB"
+                           if ram_delta is not None else "")
                 ev(VerifyEvent("measure", name,
-                               f"{actual_vram:.1f} GiB vram "
+                               f"{actual_vram:.1f} GiB vram{ram_txt} "
                                f"({rec['actual']['processor']})",
                                rec["actual"]))
             else:

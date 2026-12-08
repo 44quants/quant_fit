@@ -228,14 +228,19 @@ def verify(names: list[str] = typer.Argument(...),
                     event=lambda e: con.print(f"  [dim]{e.kind}[/] {e.model} {e.msg}"),
                     keep_loaded=keep)
     t = Table(title="verification")
-    for c in ("model", "pred vram", "actual vram", "err %", "processor", "note"):
+    for c in ("model", "pred vram", "actual", "err %",
+              "pred ram", "actual", "err %", "processor", "note"):
         t.add_column(c)
     for r in res["models"]:
         a = r.get("actual") or {}
+        p = r.get("predicted") or {}
         t.add_row(r["name"],
-                  f"{(r.get('predicted') or {}).get('vram_gb','?'):.1f}" if r.get("predicted") else "?",
+                  f"{p.get('vram_gb','?')}" if p else "?",
                   f"{a.get('vram_gb','?')}",
                   f"{r.get('error_pct','?')}",
+                  f"{p.get('ram_gb','?')}" if p else "?",
+                  f"{a.get('ram_gb','—')}",
+                  f"{r.get('ram_error_pct','—')}",
                   str(a.get("processor") or r.get("error") or "?"),
                   r.get("note") or r.get("error") or "")
     con.print(t)

@@ -115,5 +115,17 @@ CPU offload path ok.
 - Restart pattern: `pkill -f 'qfit [s]erve'` — a plain `qfit serve`
   pattern self-matches the invoking shell's cmdline and kills it.
 - Palette groups ctx variants by family stem (strip `-Nk` suffix);
-  tooltips are `data-tip` + `#tip` delegation (sieve-style), SVG
+  identical-weights variants (same size_gb+quant, e.g. qwen4-256k ≡
+  qwen4-1m) collapse to ONE card — rep = largest ctx suffix, siblings
+  noted in the tooltip. Different-size siblings (smollm2 135m/360m)
+  stay separate.
+- tooltips are `data-tip` + `#tip` delegation (sieve-style), SVG
   segments keep the mouse-follow `tip()`.
+- verify RAM measurement: ollama runners run as comm `llama-server`
+  (NOT "ollama") — `_RUNNER_COMMS` covers both. CPU-mapped weights are
+  lazily-faulted mmap: predicted ram_gb = buffer reservation (upper
+  bound), actual RSS = resident pages (lower bound, ~1.8 GiB for the
+  13 GiB PLE after warmup) — the run notes say so.
+- Hw simulation: `sizing.plan()` is pure — feed a synthetic `Hardware`
+  (Gpu n/vram/used, ram_*) to test 1/4-GPU/8GB rigs; verified sane
+  placements + honest over-capacity verdicts.

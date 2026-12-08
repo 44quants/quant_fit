@@ -88,6 +88,11 @@ gemma4:e2b +22% (multimodal + draft-MTP — note `/api/ps` under-reports
 its `size_vram` ~10×, so verify falls back to the nvidia-smi delta),
 qwen3.5:4b −12% (hybrid), smollm2:135m −0.11 GiB abs.
 
+Verify also scores **RAM** now: `pred ram` (CPU-mapped reservations +
+host buffers) vs actual runner RSS. CPU-mapped weights are lazily-
+faulted mmap — RSS is a lower bound that grows with real inference
+(qwen4exp: 13.5 GiB reserved → ~1.8 GiB resident after warmup).
+
 ## Not-downloaded models
 
 Registry tags resolve real architecture without pulling weights: the
