@@ -1,5 +1,5 @@
 // QuantFit UI — model palette → machine → loadout → verify.
-// Dependency-free. Views: #/ (fit), #/verify, #/about.
+// Dependency-free. Views: #/ (fit), #/verify.
 import { drawMachine, partFill, mix, fmtGB } from '/machine.js?v=72b43e9';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
@@ -941,23 +941,6 @@ function viewFit(root) {
   renderPalette(); renderLoadout(); renderMachine();
 }
 
-function viewAbout(root) {
-  root.innerHTML = `<div class="verify-wrap"><div class="card" style="max-width:640px">
-    <h1>QuantFit</h1>
-    <p class="dim">Local Models Sizing — predict how ollama models fit your GPUs, RAM and CPU before loading them.</p>
-    <p>Every model in the loadout is sized as <b>weights + KV cache + compute reserve</b>,
-    then packed onto your hardware the way the ollama scheduler would do it:
-    single GPU if it fits, layers spread across cards, else CPU offload into RAM.</p>
-    <p>Knobs: <b>context length</b> and <b>KV-cache type</b> change the KV block;
-    <b>gpu layers</b> pins the offload fraction; <b>parallel</b> multiplies KV per slot.
-    Non-downloaded registry models get their real architecture from the GGUF header
-    (ranged fetch) — and are pulled automatically when you test.</p>
-    <p><b>⚡ test on hardware</b> loads the models for real, reads <code>ollama ps</code>
-    and nvidia-smi deltas, and scores the prediction.</p>
-    <p class="dim">ollama env detected: kv=${esc(S.serverKv)} ctx_cap=${S.ctxCap || '—'}</p>
-  </div></div>`;
-}
-
 // ------------------------------------------------------------------ boot + sse
 async function route() {
   const root = $('#app');
@@ -965,7 +948,6 @@ async function route() {
   document.querySelectorAll('nav a[data-nav]').forEach(a =>
     a.classList.toggle('active', a.getAttribute('href') === h));
   if (h.startsWith('#/verify')) await renderVerifyView(root);
-  else if (h.startsWith('#/about')) viewAbout(root);
   else viewFit(root);
 }
 
