@@ -1106,7 +1106,7 @@ function renderNodePop() {
     stage.appendChild(p);
   }
   p.innerHTML = `<div class="np-head"><span>▓▒░ ${c.title}</span><span class="np-x" data-tip="close">×</span></div>`
-    + c.body + `<div class="np-cursor">▌</div>`;
+    + c.body;
   p.querySelector('.np-x').addEventListener('click', () => {
     S.nodePop = null; renderNodePop();
   });
