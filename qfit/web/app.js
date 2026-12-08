@@ -1251,10 +1251,13 @@ function nodePopContent(sel) {
     out.title = `MODEL STORE · ${esc(hw.ollama_models_dir || '~/.ollama')}`;
     out.body = npRow('disk', `<span class="nb">${abar(used / Math.max(1, tot))}</span> ${fmtSize(used)} / ${fmtSize(tot)}`)
       + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok');
-    const inst = [...(S.models || [])].sort((a, b) => b.size_gb - a.size_gb).slice(0, 10);
+    const inst = [...(S.models || [])].sort((a, b) => b.size_gb - a.size_gb);
     if (inst.length) {
-      out.body += `<div class="np-sec">▸ installed — ${inst.length}${(S.models || []).length > 10 ? ` of ${S.models.length}` : ''} models · Σ ${fmtSizeDec(S.models.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
-      for (const m of inst) out.body += npRow(esc(m.name.split(':')[0]), fmtSizeDec(m.size_gb));
+      const shown = inst.slice(0, 10);
+      out.body += `<div class="np-sec">▸ installed — ${inst.length} models · Σ ${fmtSizeDec(inst.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
+      for (const m of shown) out.body += npRow(esc(m.name.split(':')[0]), fmtSizeDec(m.size_gb));
+      if (inst.length > shown.length)
+        out.body += npRow(`+${inst.length - shown.length} more`, fmtSizeDec(inst.slice(shown.length).reduce((a, m) => a + (m.size_gb || 0), 0)), 'dim');
     }
     const pulling = Object.entries(S.pulls || {})
       .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
