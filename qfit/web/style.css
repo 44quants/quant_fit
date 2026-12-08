@@ -216,6 +216,11 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .verdict { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; margin-bottom: 8px; }
 .verdict .v-dot { width: 10px; height: 10px; border-radius: 50%; }
 .verdict.ok .v-dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+.verdict.ok .v-dot.live { animation: vdot-live 1.6s ease-in-out infinite; }
+@keyframes vdot-live {
+  0%, 100% { box-shadow: 0 0 4px var(--green); opacity: .65; }
+  50% { box-shadow: 0 0 12px var(--green), 0 0 22px rgba(74,222,128,.5); opacity: 1; }
+}
 .verdict.warn .v-dot { background: var(--yellow); box-shadow: 0 0 8px var(--yellow); }
 .verdict.bad .v-dot { background: var(--red); box-shadow: 0 0 8px var(--red); }
 .foot-acts { display: flex; gap: 7px; flex-wrap: wrap; }
