@@ -25,6 +25,12 @@ export function mix(a, b, f) {
   const A = hexRgb(a), B = hexRgb(b);
   return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * f).toString(16).padStart(2, '0')).join('');
 }
+// readable ink for a given fill — dark on light segments, white on dark
+export function inkFor(hex) {
+  const [r, g, b] = hexRgb(hex);
+  const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return l > 0.55 ? 'rgba(10,14,20,.88)' : 'rgba(255,255,255,.92)';
+}
 
 function el(tag, attrs = {}, parent = null) {
   const e = document.createElementNS(NS, tag);
@@ -123,7 +129,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const cpuSegs = (ram?.segments || []).filter(s => s.part === 'weights' || s.part === 'kv');
   if (cpuSegs.length) {
     txt(cpu, cpuW / 2, cpuH - 8, `▲ ${cpuSegs.length} model${cpuSegs.length > 1 ? 's' : ''} offloaded`, 'mch-cap', 'middle')
-      .setAttribute('fill', 'var(--yellow)');
+      .style.fill = 'var(--yellow)';
   }
 
   // ---------------- RAM DIMMs (visual) — next to CPU
@@ -169,7 +175,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const pullNames = Object.keys(pulling).filter(k => pulling[k].status !== 'done');
   if (pullNames.length) {
     txt(disk, 52, diskH + 18, `↓ pulling ${pullNames[0]} ${pulling[pullNames[0]].pct ?? ''}%`, 'mch-cap')
-      .setAttribute('fill', 'var(--orange)');
+      .style.fill = 'var(--orange)';
   }
 
   // ---------------- system RAM column (far right)
@@ -194,11 +200,11 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       const h = barH * s.gb / total;
       if (h < 0.5) { acc += s.gb; continue; }
       const y = barY + barH - barH * (acc + s.gb) / total;
+      const fill = s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part);
       const r = el('rect', {
         x: barX + 1, y: y + 0.4, width: barW - 2, height: Math.max(0, h - 0.8),
         class: 'seg' + segCls(s, hl), rx: 1.5,
-        fill: s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part),
-        'data-model': s.model || '',
+        fill, 'data-model': s.model || '',
       }, ramSeg);
       if (s.model) {
         r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
@@ -206,9 +212,10 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
       }
       if (h > 13 && s.gb > 0.3) {
-        txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
+        const t = txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
             `${s.model ? s.model.split(':')[0].split('/').pop().slice(0, 14) : 'system'} ${fmtGB(s.gb)}`,
             'seg-label', 'middle');
+        t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
       }
       acc += s.gb;
     }
@@ -218,7 +225,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
                    'stroke-dasharray': '6 4', opacity: .8 }, ramG);
       const tag = txt(ramG, ramColW / 2, ramColH - 8,
           `needs ${fmtGB(ram.used_gb + ram.system_gb - ram.capacity_gb)} more`, 'seg-label', 'middle');
-      tag.setAttribute('fill', 'var(--red)');
+      tag.style.fill = 'var(--red)';
     }
   }
 
@@ -260,7 +267,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const usedPct = g.pct;
     txt(gg, gpuW - 18, 24, `${fmtGB(g.used_gb + g.system_gb)} / ${fmtGB(g.capacity_gb)}`, 'mch-label', 'end');
     txt(gg, gpuW - 18, 40, `${usedPct.toFixed(0)}%`, 'mch-cap', 'end')
-      .setAttribute('fill', usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)');
+      .style.fill = usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)';
 
     // docked model chips — small modules riding the card top-right
     const docked = [...new Set(g.segments.map(s => s.model))];
@@ -272,7 +279,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
                    fill: mix(colors[mn] || '#888', '#000000', 0.55),
                    stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
       txt(cg, cx + cw / 2, cy + 15, mn.split(':')[0].split('/').pop().slice(0, 18), 'seg-label', 'middle')
-        .setAttribute('fill', '#e8ecf4');
+        .style.fill = '#e8ecf4';
       cg.addEventListener('mouseenter', () => opts.onModelHover && opts.onModelHover(mn));
       cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
     });
@@ -291,11 +298,11 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     for (const s of segs) {
       const w = bw * s.gb / total;
       if (w < 0.4) { acc += s.gb; continue; }
+      const fill = s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part);
       const r = el('rect', {
         x: bx + bw * acc / total, y: by, width: w, height: bh,
         class: 'seg' + segCls(s, hl),
-        fill: s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part),
-        'data-model': s.model || '',
+        fill, 'data-model': s.model || '',
       }, segG);
       if (s.model) {
         r.addEventListener('mouseenter', e => segHover(e, s, `GPU ${g.index}`));
@@ -309,7 +316,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
                    : `${s.part} ${fmtGB(s.gb)}`)
           : `sys ${fmtGB(s.gb)}`;
         const t = txt(segG, bx + bw * acc / total + w / 2, by + bh / 2 + 3, lbl, 'seg-label', 'middle');
-        if (s.part === 'system') t.setAttribute('fill', 'rgba(255,255,255,.5)');
+        t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
       }
       acc += s.gb;
     }
@@ -318,7 +325,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const freeW = bw * free / total;
     if (freeW > 50) {
       txt(segG, bx + bw * acc / total + freeW / 2, by + bh / 2 + 3,
-          `${fmtGB(free)} free`, 'seg-label').setAttribute('fill', 'rgba(160,170,190,.4)');
+          `${fmtGB(free)} free`, 'seg-label').style.fill = 'rgba(160,170,190,.4)';
     }
     if (usedPct > 100) {
       el('rect', { x: -1.5, y: -1.5, width: gpuW + 3, height: gpuH + 3, rx: 11,
