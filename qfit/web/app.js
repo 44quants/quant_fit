@@ -1105,7 +1105,7 @@ function renderNodePop() {
     p.addEventListener('click', ev => ev.stopPropagation());
     stage.appendChild(p);
   }
-  p.innerHTML = `<div class="np-head"><span>▓▒░ ${c.title}</span><span class="np-x" data-tip="close">×</span></div>`
+  p.innerHTML = `<div class="np-head"><span>▓▒░ ${c.title}</span><span class="np-x">×</span></div>`
     + c.body;
   p.querySelector('.np-x').addEventListener('click', () => {
     S.nodePop = null; renderNodePop();
