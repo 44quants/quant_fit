@@ -295,15 +295,22 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
 
     // docked model chips — small modules riding the card top-right
     const docked = [...new Set(g.segments.map(s => s.model))];
-    docked.forEach((mn, di) => {
-      const cw = Math.min(150, 34 + mn.split(':')[0].split('/').pop().length * 6.4);
-      const cx = rx + di * (cw + 8), cy = 52;
+    let cx = rx;
+    docked.forEach(mn => {
+      const short = mn.split(':')[0].split('/').pop();
+      const avail = gpuW - 16 - cx;
+      if (avail < 46) return;                    // no room — bar segments still show it
+      const cw = Math.min(150, avail, 34 + Math.min(short.length, 18) * 6.4);
+      const chars = Math.max(4, Math.floor((cw - 34) / 6.4));
+      const label = short.slice(0, Math.min(18, chars));
+      const cy = 52;
       const cg = el('g', { class: 'mchip', 'data-model': mn }, gg);
       el('rect', { x: cx, y: cy, width: cw, height: 22, rx: 5,
                    fill: mix(colors[mn] || '#888', '#000000', 0.55),
                    stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
-      txt(cg, cx + cw / 2, cy + 15, mn.split(':')[0].split('/').pop().slice(0, 18), 'seg-label', 'middle')
+      txt(cg, cx + cw / 2, cy + 15, label, 'seg-label', 'middle')
         .style.fill = '#e8ecf4';
+      cx += cw + 8;
       cg.addEventListener('mouseenter', () => opts.onModelHover && opts.onModelHover(mn));
       cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
     });
