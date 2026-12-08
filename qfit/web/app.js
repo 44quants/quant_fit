@@ -805,9 +805,24 @@ function sysDigest(v) {
   const freeV = gs.reduce((a, s) => a + Math.max(0, s.free_gb), 0);
   const freeR = ram ? Math.max(0, ram.free_gb) : 0;
   lines.push(`<div class="sd-line dim">headroom ≈ ${freeV.toFixed(0)} GiB vram · ${freeR.toFixed(0)} GiB ram${freeV > 3 ? ' — a small model still fits' : ''}</div>`);
-  for (const m of (v?.models || []).filter(m => placeScore(m) < 300)) {
-    const l = S.loadout.find(x => x.name === m.name);
-    lines.push(`<div class="sd-line warn">⚠ ${esc(m.name.split(':')[0])} not fully on GPU${l && l.offload < 1 ? ` — gpu layers pinned ${Math.round(l.offload * 100)}%` : ' — hit optimize or free VRAM'}</div>`);
+  const offGpu = (v?.models || []).filter(m => placeScore(m) < 300);
+  const pinnedN = [], needN = [];
+  for (const m of offGpu) {
+    const l = S.loadout.find(x => (m.iids || []).length
+      ? (m.iids || []).includes(x.iid) : x.name === m.name);
+    (l && l.offload < 1 ? pinnedN : needN).push(m.name.split(':')[0]);
+  }
+  if (offGpu.length <= 3) {
+    for (const m of offGpu) {
+      const l = S.loadout.find(x => (m.iids || []).length
+        ? (m.iids || []).includes(x.iid) : x.name === m.name);
+      lines.push(`<div class="sd-line warn">⚠ ${esc(m.name.split(':')[0])} not fully on GPU${l && l.offload < 1 ? ` — gpu layers pinned ${Math.round(l.offload * 100)}%` : ' — hit optimize or free VRAM'}</div>`);
+    }
+  } else {
+    if (needN.length)
+      lines.push(`<div class="sd-line warn" data-tip="${esc(needN.join(', '))}">⚠ ${needN.length} models not fully on GPU — hit optimize or free VRAM</div>`);
+    if (pinnedN.length)
+      lines.push(`<div class="sd-line warn" data-tip="${esc(pinnedN.join(', '))}">⚠ ${pinnedN.length} held by pinned gpu layers — set to auto</div>`);
   }
   if (ram && ru > rc)
     lines.push(`<div class="sd-line bad">⛔ over RAM by ${(ru - rc).toFixed(1)} GiB</div>`);
