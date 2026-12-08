@@ -80,10 +80,16 @@ largest window that lands all-GPU (split counts). Per-card **⚡ fit to
 GPU** re-tunes one model; **optimize** in the loadout footer runs the
 global fixpoint — while anything is CPU-offloaded it shrinks the model
 with the biggest ctx footprint (KV+compute) one rung, then hands ctx
-back in add-order while everything stays on GPU.
+back in add-order while everything stays on GPU. Auto-tuned ctx is
+marked with a ⚡ on the card (tooltip shows native→tuned); touching the
+ctx knob clears it. If even ctx 2k can't land everything on GPU,
+optimize says so honestly instead of claiming "already fastest".
 
 Verified errors on this machine: llama3.1:8b −4.6% @8k, −1.5% @128k
 (split), qwen4-256k:35b-a3b −4.9% (split, 13 GiB PLE in RAM),
+qwen3.8-256k:27b + qwen4-1m:35b-a3b **both 100% GPU** @16k/64k
+(−13.2%/−6.4% — a 33.6 GB model fits in ~21 GiB VRAM because its
+13.1 GiB PLE table stays CPU-mapped),
 gemma4:e2b +22% (multimodal + draft-MTP — note `/api/ps` under-reports
 its `size_vram` ~10×, so verify falls back to the nvidia-smi delta),
 qwen3.5:4b −12% (hybrid), smollm2:135m −0.11 GiB abs.

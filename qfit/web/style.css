@@ -368,3 +368,5 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   padding: 1px 6px; border-radius: 5px; user-select: none; }
 .v-del:hover { color: #f87171; background: rgba(248,113,113,.12); }
 .v-del[data-armed] { color: #f87171; background: rgba(248,113,113,.15); }
+.toast.warn { border-color: rgba(251,191,36,.5); color: #fbbf24; }
+.ctx-auto { color: var(--accent); cursor: default; }

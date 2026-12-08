@@ -5,7 +5,7 @@ import { drawMachine, partFill, mix, fmtGB } from '/machine.js?v=72b43e9';
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
 
-const S = {
+const S = window.QFIT = {
   hw: null, models: [], ps: [],
   loadout: [],            // [{name, ctx, kv_type, offload, parallel}]
   plan: null, pulls: {},
@@ -86,8 +86,8 @@ document.addEventListener('mouseout', e => {
 });
 document.addEventListener('scroll', () => _mkTip().classList.add('hidden'), true);
 
-function toast(msg) {
-  const t = H('div', 'toast', esc(msg));
+function toast(msg, warn = false) {
+  const t = H('div', 'toast' + (warn ? ' warn' : ''), esc(msg));
   document.body.appendChild(t);
   requestAnimationFrame(() => t.classList.add('in'));
   setTimeout(() => { t.classList.remove('in'); setTimeout(() => t.remove(), 400); }, 3400);
@@ -370,11 +370,15 @@ async function autoFit(l, { announce = true } = {}) {
     if (s > bestScore) { best = c; bestScore = s; }
   }
   if (best != null && best !== l.ctx) {
-    l.ctx = best;
-    if (announce) toast(`⚡ ${l.name.split(':')[0]} — ctx auto-tuned to ${fmtCtx(best)} to fit GPU`);
+    l.ctx = best; l.ctx_auto = true;
+    if (announce)
+      toast(bestScore >= 300
+        ? `⚡ ${l.name.split(':')[0]} — ctx auto-tuned to ${fmtCtx(best)} to fit GPU`
+        : `⚡ ${l.name.split(':')[0]} — ctx lowered to ${fmtCtx(best)}, still can't fit GPU`,
+        bestScore < 300);
     return true;
   }
-  return false;
+  return 'stuck';   // still off-GPU — nothing left to shrink
 }
 function ctxLoadGb(plan, name) {
   // ctx-dependent footprint (KV + compute copies) for one model, summed
@@ -390,12 +394,12 @@ async function autoFitAll({ silent = false } = {}) {
   // Greedy fixpoint: while anything is off-GPU, shrink the model with the
   // biggest ctx-dependent footprint (KV+compute) one ladder rung — the
   // ctx hog pays the ctx price so the whole loadout lands on GPU.
-  let any = false;
+  let any = false, allGpu = false;
   for (let round = 0; round < 30; round++) {
     const p = await planFor(S.loadout).catch(() => null);
     if (!p || p.error) break;
     const ms = p.models || [];
-    if (!ms.some(m => placeScore(m) < 300)) break;
+    if (!ms.some(m => placeScore(m) < 300)) { allGpu = true; break; }
     const cand = [...ms]
       .map(m => ({ m, l: S.loadout.find(x => x.name === m.name) }))
       .filter(({ m, l }) => {
@@ -407,11 +411,12 @@ async function autoFitAll({ silent = false } = {}) {
     if (!cand) break;
     const cur = cand.l.ctx || cand.m.ctx_native || cand.m.ctx;
     cand.l.ctx = CTX_LADDER.find(c => c < cur);   // ladder is desc → next rung down
+    cand.l.ctx_auto = true;
     any = true;
   }
-  // Restore pass: everything on GPU now — hand ctx back, add-order priority,
-  // each model raised as high as it can go while the whole loadout stays rank3.
-  for (const l of S.loadout) {
+  // Restore pass: everything on GPU — hand ctx back, add-order priority,
+  // each model raised as high as it can go while the loadout stays rank3.
+  if (allGpu) for (const l of S.loadout) {
     const p = await planFor(S.loadout).catch(() => null);
     if (!p || p.error) break;
     const pm = (p.models || []).find(m => m.name === l.name);
@@ -421,13 +426,19 @@ async function autoFitAll({ silent = false } = {}) {
       const trial = S.loadout.map(x => x === l ? { ...x, ctx: c } : x);
       const q = await planFor(trial).catch(() => null);
       if (q && !q.error && (q.models || []).every(m => placeScore(m) >= 300)) {
-        l.ctx = c; cur = c; any = true;
+        l.ctx = c; l.ctx_auto = true; cur = c; any = true;
       } else break;
     }
   }
   if (!silent) {
-    if (any) toast('⚡ optimized — ctx tuned to keep everything on GPU');
-    else toast('already fastest — everything lands on GPU');
+    if (!allGpu)
+      toast('⚠ can\'t fit everything on GPU — ctx already at minimum; offload or remove a model', true);
+    else if (any) toast('⚡ optimized — ctx tuned to keep everything on GPU');
+    else {
+      const tuned = S.loadout.filter(l => l.ctx_auto).map(l => l.name.split(':')[0]);
+      toast('already fastest — everything lands on GPU' +
+        (tuned.length ? ` (ctx auto-tuned: ${tuned.join(', ')})` : ''));
+    }
   }
   renderLoadout(); replan();
   return any;
@@ -478,6 +489,7 @@ function loadoutCard(l, planned) {
   head.innerHTML = `
     <span class="lm-dot" style="background:${color};color:${color}"></span>
     <span class="lm-name" data-tip="${esc(l.name)}${planned ? ' → ' + esc(planned.placement || '') : ''}">${esc(l.name)}</span>
+    ${l.ctx_auto ? `<span class="ctx-auto" data-tip="ctx auto-tuned to ${esc(fmtCtx(l.ctx))} (native ${esc(fmtCtx(planned?.ctx_native || 0))}) to fit GPU">⚡</span>` : ''}
     ${l.downloaded === false ? '<span class="chip pull" data-tip="not pulled yet — verify will download it">pull</span>' : ''}
     <span class="lm-total">${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
     <span class="lm-chev">▶</span>
@@ -496,9 +508,12 @@ function loadoutCard(l, planned) {
   fitBtn.setAttribute('data-tip', 'auto-tune context so this model lands on the fastest place (GPU)');
   fitBtn.addEventListener('click', async () => {
     fitBtn.disabled = true;
-    const changed = await autoFit(l);
+    const r = await autoFit(l);
     fitBtn.disabled = false;
-    if (!changed) toast(`${l.name.split(':')[0]} — already on the fastest placement`);
+    if (r === 'stuck')
+      toast(`${l.name.split(':')[0]} — can't reach GPU even at min ctx; try lowering offload`, true);
+    else if (!r)
+      toast(`${l.name.split(':')[0]} — already on the fastest placement`);
     renderLoadout(); replan();
   });
   const fitRow = H('div', 'lm-row');
@@ -506,9 +521,13 @@ function loadoutCard(l, planned) {
   body.appendChild(fitRow);
   // --- context knob
   const ctxRow = H('div', 'lm-row');
-  ctxRow.appendChild(H('label', null, 'context'));
+  const ctxLbl = H('label', null, 'context');
+  ctxRow.appendChild(ctxLbl);
   const ctxSlider = H('input'); ctxSlider.type = 'range';
   const native = planned?.ctx_native || 0;
+  if (l.ctx_auto)
+    ctxLbl.insertAdjacentHTML('beforeend',
+      ` <span class="ctx-auto" data-tip="ctx auto-tuned from native ${esc(fmtCtx(native))} to keep it on GPU">⚡</span>`);
   const ctxMax = S.ctxCap && native ? Math.min(S.ctxCap, native)
                 : S.ctxCap || native || 1048576;
   const ctxMin = 2048;
@@ -521,13 +540,13 @@ function loadoutCard(l, planned) {
   ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
   ctxVal.style.width = '70px'; ctxVal.style.border = 'none'; ctxVal.style.background = 'transparent';
   ctxSlider.addEventListener('input', () => {
-    l.ctx = toCtx(+ctxSlider.value);
+    l.ctx = toCtx(+ctxSlider.value); l.ctx_auto = false;
     ctxVal.value = fmtCtx(l.ctx);
     schedulePlan();
   });
   ctxVal.addEventListener('change', () => {
     const c = parseCtx(ctxVal.value);
-    l.ctx = c || 0;
+    l.ctx = c || 0; l.ctx_auto = false;
     ctxSlider.value = toVal(l.ctx);
     ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
     schedulePlan();

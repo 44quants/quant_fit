@@ -108,8 +108,11 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
             delta = {i: round(gpu_now.get(i, 0) - base_gpu.get(i, 0), 2)
                      for i in gpu_now}
             ram_now = _ollama_rss_gb()
-            # this model's own RAM footprint = RSS growth since last load
-            ram_delta = round(ram_now - last_ram, 2) if did_load else None
+            # this model's own RAM footprint = RSS growth since last load;
+            # other runners evicting between loads can push it negative —
+            # floor at 0 (can't occupy negative memory)
+            ram_delta = max(0.0, round(ram_now - last_ram, 2)) \
+                if did_load else None
             last_ram = ram_now
             if psr:
                 ps_vram = psr.get("size_vram", 0) / 1024**3
