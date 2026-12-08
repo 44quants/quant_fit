@@ -552,11 +552,19 @@ function loadoutCard(l, planned) {
       ` <span class="ctx-auto" data-tip="ctx auto-tuned from native ${esc(fmtCtx(native))} to keep it on GPU">⚡</span>`);
   const ctxMax = S.ctxCap && native ? Math.min(S.ctxCap, native)
                 : S.ctxCap || native || 1048576;
-  const ctxMin = 2048;
-  // log-scale slider 0..100 → ctx
-  const toCtx = v => Math.round(ctxMin * Math.pow(ctxMax / ctxMin, v / 100) / 512) * 512;
-  const toVal = c => c <= 0 ? 100 : Math.round(100 * Math.log(Math.max(c, ctxMin) / ctxMin) / Math.log(ctxMax / ctxMin));
-  ctxSlider.min = 0; ctxSlider.max = 100; ctxSlider.step = 0.5;
+  // powers-of-2 rungs: every stop is a real ctx value, low end keeps
+  // fine granularity (that's where auto-fit lands)
+  const CTX_RUNGS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+                     524288, 1048576];
+  const rungs = CTX_RUNGS.filter(r => r <= ctxMax);
+  if (!rungs.includes(ctxMax)) rungs.push(ctxMax);
+  const toCtx = v => rungs[Math.round(v)] ?? rungs[rungs.length - 1];
+  const toVal = c => {
+    if (!c) return rungs.length - 1;
+    const i = rungs.findIndex(r => r >= c);
+    return i < 0 ? rungs.length - 1 : i;
+  };
+  ctxSlider.min = 0; ctxSlider.max = rungs.length - 1; ctxSlider.step = 1;
   ctxSlider.value = toVal(l.ctx);
   const ctxVal = H('input'); ctxVal.type = 'text'; ctxVal.className = 'val mono';
   ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
@@ -576,6 +584,18 @@ function loadoutCard(l, planned) {
   ctxSlider.setAttribute('data-tip', 'context length — KV cache scales with this');
   ctxRow.appendChild(ctxSlider); ctxRow.appendChild(ctxVal);
   body.appendChild(ctxRow);
+  const ticks = H('div', 'ctx-ticks');
+  rungs.forEach((r, i) => {
+    const last = rungs.length - 1;
+    if (i !== last && (i % 2 || i > last - 3)) return;  // every other + last, no crowding
+    const t = H('span', null, fmtCtx(r));
+    const pct = rungs.length > 1 ? 100 * i / (rungs.length - 1) : 0;
+    t.style.left = pct + '%';
+    if (pct === 0) t.style.transform = 'none';
+    else if (pct === 100) t.style.transform = 'translateX(-100%)';
+    ticks.appendChild(t);
+  });
+  body.appendChild(ticks);
   const nativeLbl = H('div', null,
     `<span style="font-size:9.5px;color:var(--dim);font-family:var(--mono)">native ${native ? fmtCtx(native) : '?'} · cap ${S.ctxCap ? fmtCtx(S.ctxCap) : '—'}</span>`);
   nativeLbl.style.marginLeft = '82px';

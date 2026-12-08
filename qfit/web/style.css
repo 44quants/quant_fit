@@ -415,3 +415,6 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   background: linear-gradient(90deg, var(--accent), #a78bfa);
   transition: width .3s ease; }
 .v-del[data-armed]:hover { color: #0b0e14; background: #f87171; transform: none; }
+.ctx-ticks { position: relative; height: 11px; margin-left: 82px; margin-right: 80px;
+  font: 9px var(--mono); color: var(--dim); }
+.ctx-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
