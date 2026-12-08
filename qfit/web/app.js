@@ -1166,10 +1166,23 @@ const npRow = (k, v, cls = '') =>
   `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
 const npSeg = (name, part, gb, cap) => {
   const label = name ? dispName(name) : part;
-  const pt = name && part !== 'host' ? part : '';
+  const pt = name ? part : '';
   return `<div class="np-seg"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
     + `<span class="pt">${esc(pt)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
     + `<span class="gb">${fmtSize(gb)}</span></div>`;
+};
+// group segment rows by model: the name prints once, continuation rows
+// indent and show just the part label (host/experts/weights/kv/...)
+const npSegs = (segs, cap) => {
+  const byM = new Map();
+  for (const sg of segs) {
+    const k = sg.model || '';
+    if (!byM.has(k)) byM.set(k, []);
+    byM.get(k).push(sg);
+  }
+  return [...byM.values()].map(list =>
+    list.map((sg, i) => npSeg(i === 0 ? sg.model : '', sg.part, sg.gb, cap)).join('')
+  ).join('');
 };
 
 function nodePopContent(sel) {
@@ -1191,10 +1204,7 @@ function nodePopContent(sel) {
     const segs = (s?.segments || []);
     if (segs.length) {
       out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
-      const byM = {};
-      for (const sg of segs) (byM[sg.model] = byM[sg.model] || []).push(sg);
-      for (const [mn, list] of Object.entries(byM))
-        for (const sg of list) out.body += npSeg(mn, sg.part, sg.gb, cap);
+      out.body += npSegs(segs, cap);
     }
     const res = (S.ps || []);
     if (res.length)
@@ -1216,8 +1226,8 @@ function nodePopContent(sel) {
     const segs = s?.segments || [];
     if (segs.length) {
       out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
-      for (const sg of [{ model: '', part: 'system', gb: s.system_gb }, ...segs])
-        if (sg.gb > 0.05) out.body += npSeg(sg.model, sg.part, sg.gb, cap);
+      out.body += npSegs([{ model: '', part: 'system', gb: s.system_gb },
+        ...segs.filter(sg => sg.gb > 0.05)], cap);
     }
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
     if (off.length)
@@ -1240,7 +1250,7 @@ function nodePopContent(sel) {
     const ramSegs = (slot('ram')?.segments || []).filter(sg => /host|experts|cpu-map/.test(sg.part));
     if (ramSegs.length) {
       out.body += `<div class="np-sec">▸ cpu-mapped tensors</div>`;
-      for (const sg of ramSegs) out.body += npSeg(sg.model, sg.part, sg.gb, hw.ram_total_gb);
+      out.body += npSegs(ramSegs, hw.ram_total_gb);
     }
     out.body += `<div class="np-sec">▸ ollama runtime</div>`
       + npRow('num_parallel', env.OLLAMA_NUM_PARALLEL || '1')
