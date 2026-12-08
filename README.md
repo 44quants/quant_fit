@@ -8,25 +8,100 @@ ollama.com registry) onto a drawn machine — QuantFit predicts the real
 memory anatomy per device: weights, KV cache, compute reserve, host-side
 buffers, and CPU-mapped weight tensors. Then press **test on hardware**
 to actually load them and score the prediction against `ollama ps` +
-nvidia-smi.
+nvidia-smi. A **LIVE** mode renders the board from the *real* machine
+state (nvidia-smi + `ollama ps`), read-only.
 
 Sibling of [QuantFlow](../quant_flow) (agent flows) and
 [QuantSieve](../quant_sieve) (benchmarks) — same stack, same look.
 
-## Stack
+## Requirements
 
-`uv` + Python 3.12, typer CLI (`qfit`), FastAPI + uvicorn, stdlib
-sqlite3, dependency-free vanilla JS + SVG. Port **8401**.
+| Component | Required? | Used for |
+|---|---|---|
+| **Python ≥ 3.11 + `uv`** | yes | runtime (`uv run` resolves deps) |
+| **ollama** (running server) | yes | all model data comes from its REST API (`:11434`). Server down → the UI still loads and can plan *remote-registry* models, but nothing installed/resident shows |
+| `nvidia-smi` | optional | NVIDIA GPU names, total/used VRAM, live view, verify scoring |
+| `rocm-smi` | optional | AMD GPU detection fallback |
+| `lspci` | optional | last-ditch GPU *names* (VRAM shows as unknown) |
+| `/etc/ollama.conf` (world-readable) | optional | ollama server env — KV type, ctx cap (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
+| `systemctl` | optional | reads the ollama unit's env to find `OLLAMA_MODELS` |
+| `/proc/{meminfo,cpuinfo}`, `lscpu`, `sysctl` | fallback chain | RAM + CPU (works on Linux and macOS) |
 
-## Run
+Everything degrades gracefully — a field that can't be probed shows as
+"unknown" rather than hiding the component. CPU-only machines work:
+the board just draws no GPU blocks and every plan offloads to RAM.
+
+Python deps (resolved by `uv`): fastapi, uvicorn, httpx, typer, rich.
+Dev-only extras: pytest + selenium (needs **chromium** +
+**chromedriver** for the screenshot/e2e harness).
+
+## Install & run
 
 ```bash
+git clone <repo> && cd quant_fit
 uv run qfit serve          # UI + API on http://127.0.0.1:8401
-uv run qfit token          # prints the auth token + login URL
+uv run qfit token          # prints the auth token + a ready ?token= URL
 ```
 
-Auth: `Authorization: Bearer <token>` or the `qfit_token` cookie —
-token lives at `~/.config/quantfit/token` (auto-generated).
+First run auto-generates `~/.config/quantfit/token` (mode 600). Auth is
+`Authorization: Bearer <token>` or the `qfit_token` cookie.
+
+**Daemon** (recommended for a real machine) — systemd user unit:
+
+```bash
+cp deploy/qfit.service ~/.config/systemd/user/
+# edit ExecStart to your clone path + `which uv`
+systemctl --user daemon-reload
+systemctl --user enable --now qfit
+loginctl enable-linger "$USER"    # REQUIRED — dies on logout without it
+```
+
+## Config
+
+`~/.config/quantfit/config.toml` (all keys optional):
+
+```toml
+ollama_url     = "http://127.0.0.1:11434"
+port           = 8401
+gpu_reserve_gb = 0.4    # per-GPU safety headroom inside predictions
+ram_reserve_gb = 4.0    # keep the OS breathing
+ollama_conf    = "/etc/ollama.conf"
+
+# GPUs the probe can't see (remote rigs, what-if planning) — drawn on the
+# board, counted by the planner, never "measured" in verify/live
+[[extra_gpus]]
+name = "H100 80GB"
+vram_gb = 80.0
+```
+
+Data lives at `~/.local/share/quantfit/`: `qfit.db` (verifications +
+saved loadouts), `gguf-cache/` (range-fetched remote headers).
+
+## Web UI
+
+- **Machine board** — CPU, RAM DIMMs, disk, GPUs as an SVG "computer";
+  every component is **clickable** → a btop-style inspector (per-model
+  segment bars, engine env, planned-vs-live numbers). Hover any segment
+  or model chip to highlight its footprint across the board.
+- **Palette** — installed models, search + tags from ollama.com for
+  not-yet-pulled models (arch resolved from a range-fetched GGUF header,
+  no download needed). Sort by name/size, asc/desc — persisted.
+- **Loadout** — ctx slider, KV type, GPU-offload fraction, parallel
+  slots per card. Same model can be added **multiple times** (parallel
+  agents share one ollama runner — weights counted once, slots summed).
+- **Auto-fit** — dropping a model walks a ctx ladder to the largest
+  all-GPU window (⚡ marks tuned ctx); **optimize** runs the global
+  fixpoint across all cards.
+- **Digest** — per-model placement rows with ctx, VRAM/RAM pressure
+  bars, headroom, `✓ tested on hardware` when the exact loadout+ctx was
+  verified before, and collapsed warnings when many models offload.
+- **LIVE** — nav toggle that renders the board from real
+  `nvidia-smi` + `ollama ps` (4s poll). Read-only: **simulate this
+  state** captures the live set as an editable loadout; `×` on a card
+  or any edit exits live.
+- **test on hardware** — runs the verify; unpulled models show an armed
+  `↓ pull ≈N MiB` confirmation first, with live pull progress on the
+  card, disk tile and machine disk.
 
 ## CLI
 
@@ -37,10 +112,28 @@ uv run qfit search qwen3              # registry search
 uv run qfit tags qwen3.5              # registry tag listing
 uv run qfit fit llama3.1:8b qwen3.5:4b --ctx 16384
 uv run qfit fit gemma4:e2b-it-q4_K_M --kv q4_0 --offload 0.5
-uv run qfit verify llama3.1:8b --ctx 8192   # load for real, score the plan
+uv run qfit verify llama3.1:8b --ctx 8192 [--keep]  # load for real, score the plan
 uv run qfit verify smollm2:135m       # pulls it first if missing
 uv run qfit pull <model> ; qfit ps ; qfit unload <model>
+uv run qfit verifications             # scored verify history
+uv run qfit token ; qfit serve
 ```
+
+`verify` loads the models in ollama for real (pulls if missing),
+measures `size_vram` + runner RSS, and unloads them afterwards unless
+`--keep`. It does not evict other resident models — they shrink the
+free VRAM the measurement lands in (that's the point of `used_gb` in
+the plan math), but ollama may push them to RAM on contention.
+
+## API
+
+Everything the UI uses: `GET /api/hw` (detected hardware + ollama env),
+`GET /api/models` (installed + `ps` state), `POST /api/plan`,
+`POST /api/verify`, `GET /api/verifications`, `GET|PUT|DELETE
+/api/loadouts`, `GET /api/registry/search|tags`, `POST /api/models/pull`,
+`GET /api/pulls`, `GET /api/events` (SSE: pull/verify progress),
+`GET /api/agent` (machine-readable manifest). All Bearer-authed —
+full reference in `AGENTS.md`.
 
 ## How the sizing works
 
@@ -71,19 +164,9 @@ Calibrated on ollama 0.40.21 (2× RTX 3090) against
   ∝ free VRAM over GPUs that can hold a compute copy + the 0.45 GiB
   scheduler margin (aux blobs reserve room on the roomiest GPU);
   else the remainder offloads to RAM.
-
-## Auto-fit
-
-Dropping a model on the machine tunes its context to the fastest
-placement automatically: it walks a ctx ladder (512k…2k) and keeps the
-largest window that lands all-GPU (split counts). Per-card **⚡ fit to
-GPU** re-tunes one model; **optimize** in the loadout footer runs the
-global fixpoint — while anything is CPU-offloaded it shrinks the model
-with the biggest ctx footprint (KV+compute) one rung, then hands ctx
-back in add-order while everything stays on GPU. Auto-tuned ctx is
-marked with a ⚡ on the card (tooltip shows native→tuned); touching the
-ctx knob clears it. If even ctx 2k can't land everything on GPU,
-optimize says so honestly instead of claiming "already fastest".
+- **duplicate instances** — identical specs merge into one ModelReq
+  with summed `parallel` slots, matching real ollama (one runner,
+  weights once, KV per slot). Different ctx = genuinely separate loads.
 
 Verified errors on this machine: llama3.1:8b −4.6% @8k, −1.5% @128k
 (split), qwen4-256k:35b-a3b −4.9% (split, 13 GiB PLE in RAM),
@@ -94,23 +177,15 @@ gemma4:e2b +22% (multimodal + draft-MTP — note `/api/ps` under-reports
 its `size_vram` ~10×, so verify falls back to the nvidia-smi delta),
 qwen3.5:4b −12% (hybrid), smollm2:135m −0.11 GiB abs.
 
-Verify also scores **RAM** now: `pred ram` (CPU-mapped reservations +
+Verify also scores **RAM**: `pred ram` (CPU-mapped reservations +
 host buffers) vs actual runner RSS. CPU-mapped weights are lazily-
 faulted mmap — RSS is a lower bound that grows with real inference
 (qwen4exp: 13.5 GiB reserved → ~1.8 GiB resident after warmup).
 
-## Not-downloaded models
-
-Registry tags resolve real architecture without pulling weights: the
-GGUF header (and the tensor table, when the model has MoE/PLE tensors)
-is range-fetched from `registry.ollama.ai` — a few MB — and cached at
-`~/.local/share/quantfit/gguf-cache/`. Loading them on a test pulls for
-real, with progress in the UI.
-
 ## Layout
 
 ```
-qfit/hw.py       hardware detect (nvidia-smi/rocm-smi fallback, /proc)
+qfit/hw.py       hardware detect (nvidia-smi → rocm-smi → lspci, /proc, sysctl)
 qfit/ollama.py   ollama REST client (tags/show/ps/load/pull)
 qfit/registry.py ollama.com scrape (search + tags + detail)
 qfit/gguf.py     GGUF header + tensor-table parser, local & ranged remote
@@ -119,6 +194,9 @@ qfit/sizing.py   the calibrated memory model + scheduler emulation
 qfit/verify.py   real-load scoring loop
 qfit/db.py       sqlite: verifications + saved loadouts
 qfit/server.py   FastAPI REST + SSE, token auth, port 8401
-qfit/web/        vanilla JS/SVG UI (machine.js draws the computer)
+qfit/web/        vanilla JS/SVG UI (machine.js draws the computer,
+                 app.js the palette/loadout/LIVE/inspectors)
 tests/shot.py    selenium screenshot harness (uv run python tests/shot.py)
+deploy/qfit.service  systemd user unit
+skills/quantfit/     agent playbook (SKILL.md)
 ```
