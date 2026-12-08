@@ -737,7 +737,12 @@ function sysDigest(v) {
   const rows = (v?.models || []).map(m => {
     const s = placeScore(m);
     const cls = s >= 300 ? 'ok' : s >= 200 ? 'warn' : 'bad';
+    const l = S.loadout.find(x => x.name === m.name);
+    const capped = l?.ctx_auto || (m.warnings || []).some(w => /clamp/i.test(w));
+    const ctx = `<span class="sd-ctx" data-tip="context ${m.ctx.toLocaleString()}${capped ? ' — capped to fit (native ' + fmtCtx(m.ctx_native || m.ctx) + ')' : ''}">`
+      + `${fmtCtx(m.ctx)}${capped ? '<span class="ctx-auto">⚡</span>' : ''}</span>`;
     return `<div class="sd-row"><span class="sd-name" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}</span>`
+      + ctx
       + `<span class="sd-place ${cls}">${esc(m.placement || '?')}</span></div>`;
   }).join('');
   const gs = (v?.slots || []).filter(s => s.kind === 'gpu');
@@ -769,7 +774,7 @@ function sysDigest(v) {
   }
   const tuned = S.loadout.filter(l => l.ctx_auto);
   if (tuned.length)
-    lines.push(`<div class="sd-line acc">⚡ ctx auto-tuned to fit: ${tuned.map(l => esc(l.name.split(':')[0])).join(', ')}</div>`);
+    lines.push(`<div class="sd-line acc">⚡ ctx auto-tuned to fit: ${tuned.map(l => `${esc(l.name.split(':')[0])} ${fmtCtx(l.ctx)}`).join(', ')}</div>`);
   if (ram && ru > rc)
     lines.push(`<div class="sd-line bad">⛔ over RAM by ${(ru - rc).toFixed(1)} GiB</div>`);
   return `<div class="sysd">${rows}${res}${lines.join('')}</div>`;

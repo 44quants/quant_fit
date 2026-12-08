@@ -462,3 +462,6 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .sd-line.ok { color: #4ade80; } .sd-line.warn { color: var(--orange); }
 .sd-line.bad { color: #f87171; } .sd-line.acc { color: var(--accent); }
 .sd-line.dim { color: var(--dim); }
+.sd-ctx { font-family: var(--mono); color: var(--dim); font-size: 9.5px;
+  flex-shrink: 0; }
+.sd-ctx .ctx-auto { color: var(--accent); }
