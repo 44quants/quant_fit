@@ -129,7 +129,7 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
   touch-action: none; user-select: none;
 }
 .mcard:hover { border-color: var(--accent2); }
-.mcard.in-load { opacity: .45; }
+.mcard.in-load { opacity: .6; }
 .mcard .mname { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
 .mcard .mmeta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .chip {

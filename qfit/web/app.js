@@ -404,28 +404,36 @@ function placeScore(pm) {
 async function planFor(models) {
   return api('/api/plan', { method: 'POST', body: { models } });
 }
+// plan-model entry for a loadout instance — dup instances share a merged
+// plan entry, so match by iid first
+const pmOf = (p, l) => (p.models || []).find(m => (m.iids || []).includes(l.iid))
+  || (p.models || []).find(m => m.name === l.name);
+// instances that resolve to the same load (share one ollama runner)
+const specKey = l => [l.name, l.ctx || 0, l.kv_type, l.offload].join('|');
+const specGroup = l => S.loadout.filter(x => specKey(x) === specKey(l));
 async function autoFit(l, { announce = true } = {}) {
   if (l.offload < 1) return 'pinned';            // user pinned offload — respect it
   const p0 = await planFor(S.loadout).catch(() => null);
   if (!p0 || p0.error) return false;
-  const pm0 = (p0.models || []).find(m => m.name === l.name);
+  const pm0 = pmOf(p0, l);
   if (placeRank(pm0?.placement) === 3) return false;  // already fastest
   const native = pm0?.ctx_native || 0;
   const ctxMax = Math.min(S.ctxCap || Infinity, native || Infinity) || (l.ctx || 8192);
   const cur = Math.min(l.ctx || pm0?.ctx || 8192, ctxMax);
   const cands = [...new Set(CTX_LADDER.filter(c => c < cur).concat([2048]))];
   let best = null, bestScore = placeScore(pm0);
+  const grp = specGroup(l);                    // keep identical instances identical
   for (const c of cands) {
-    const trial = S.loadout.map(x => x === l ? { ...x, ctx: c } : x);
+    const trial = S.loadout.map(x => grp.includes(x) ? { ...x, ctx: c } : x);
     const p = await planFor(trial).catch(() => null);
     if (!p || p.error) continue;
-    const pm = (p.models || []).find(m => m.name === l.name);
+    const pm = pmOf(p, l);
     const s = placeScore(pm);
     if (s >= 300) { best = c; break; }                // largest ctx that fits
     if (s > bestScore) { best = c; bestScore = s; }
   }
   if (best != null && best !== l.ctx) {
-    l.ctx = best; l.ctx_auto = true;
+    for (const x of grp) { x.ctx = best; x.ctx_auto = true; }
     if (announce)
       toast(bestScore >= 300
         ? `⚡ ${l.name.split(':')[0]} — ctx auto-tuned to ${fmtCtx(best)} to fit GPU`
@@ -456,8 +464,10 @@ async function autoFitAll({ silent = false } = {}) {
     const ms = lastMs = p.models || [];
     if (!ms.some(m => placeScore(m) < 300)) { allGpu = true; break; }
     const cand = [...ms]
-      .map(m => ({ m, l: S.loadout.find(x => x.name === m.name) }))
-      .filter(({ m, l }) => {
+      .map(m => ({ m, grp: S.loadout.filter(x =>
+        (m.iids || []).length ? (m.iids || []).includes(x.iid) : x.name === m.name) }))
+      .filter(({ m, grp }) => {
+        const l = grp[0];
         if (l && l.offload < 1) return false;   // pinned offload can't be ctx-fixed
         const cur = (l && l.ctx) || m.ctx_native || m.ctx;
         return CTX_LADDER.some(c => c < cur);
@@ -465,24 +475,27 @@ async function autoFitAll({ silent = false } = {}) {
       .sort((a, b) => ctxLoadGb(p, b.m.name) - ctxLoadGb(p, a.m.name)
         || b.m.total_gb - a.m.total_gb)[0];
     if (!cand) break;
-    const cur = cand.l.ctx || cand.m.ctx_native || cand.m.ctx;
-    cand.l.ctx = CTX_LADDER.find(c => c < cur);   // ladder is desc → next rung down
-    cand.l.ctx_auto = true;
+    const cur = cand.grp[0].ctx || cand.m.ctx_native || cand.m.ctx;
+    const next = CTX_LADDER.find(c => c < cur);  // ladder is desc → next rung down
+    for (const x of cand.grp) { x.ctx = next; x.ctx_auto = true; }
     any = true;
   }
   // Restore pass: everything on GPU — hand ctx back, add-order priority,
   // each model raised as high as it can go while the loadout stays rank3.
-  if (allGpu) for (const l of S.loadout) {
+  const groups = [...new Map(S.loadout.map(l => [specKey(l), l])).values()];
+  if (allGpu) for (const l of groups) {
     const p = await planFor(S.loadout).catch(() => null);
     if (!p || p.error) break;
-    const pm = (p.models || []).find(m => m.name === l.name);
+    const pm = pmOf(p, l);
     const cap = Math.min(S.ctxCap || Infinity, pm?.ctx_native || Infinity);
     let cur = l.ctx || pm?.ctx || 0;
+    const grp = specGroup(l);
     for (const c of CTX_LADDER.filter(c => c > cur && c <= cap).reverse()) {
-      const trial = S.loadout.map(x => x === l ? { ...x, ctx: c } : x);
+      const trial = S.loadout.map(x => grp.includes(x) ? { ...x, ctx: c } : x);
       const q = await planFor(trial).catch(() => null);
       if (q && !q.error && (q.models || []).every(m => placeScore(m) >= 300)) {
-        l.ctx = c; l.ctx_auto = true; cur = c; any = true;
+        for (const x of grp) { x.ctx = c; x.ctx_auto = true; }
+        cur = c; any = true;
       } else break;
     }
   }
@@ -523,11 +536,29 @@ function addToLoadout(spec) {
   renderLoadout(); renderPalette();
   schedulePlan();
   // tune it (and anything it displaced) to the fastest placement —
-  // keep the new model's ctx high, then let the fixpoint shrink hogs
+  // keep the new model's ctx high, then let the fixpoint shrink hogs.
+  // Announce only the FINAL state — intermediate probes can contradict it.
   (async () => {
-    const ch = await autoFit(l);
-    const ch2 = await autoFitAll({ silent: true });
-    if (ch || ch2) { renderLoadout(); replan(); }
+    await autoFit(l, { announce: false });
+    await autoFitAll({ silent: true });
+    const p = await planFor(S.loadout).catch(() => null);
+    const off = (p?.models || []).filter(m => placeScore(m) < 300);
+    if (off.length) {
+      const anyPinned = off.some(m => {
+        const x = S.loadout.find(y => (m.iids || []).length
+          ? (m.iids || []).includes(y.iid) : y.name === m.name);
+        return x && x.offload < 1;
+      });
+      toast(`⚠ ${[...new Set(off.map(m => m.name.split(':')[0]))].join(', ')} still off GPU`
+        + ` — ${anyPinned ? 'gpu layers pinned; set to auto'
+          : 'ctx at minimum — offload or remove a model'}`, true);
+    } else {
+      const tuned = S.loadout.filter(x => x.ctx_auto);
+      if (tuned.length)
+        toast(`⚡ fits on GPU — ctx auto-tuned: ${tuned.map(x =>
+          `${x.name.split(':')[0]} ${fmtCtx(x.ctx)}`).join(', ')}`);
+    }
+    renderLoadout(); replan();
   })();
 }
 function removeFromLoadout(l) {
