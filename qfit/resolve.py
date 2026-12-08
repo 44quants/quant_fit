@@ -1,0 +1,109 @@
+"""Resolve a model name (+ user knobs) into a sizing.ModelReq.
+
+Local models:  /api/tags size + /api/show model_info (the real gguf kv table).
+Remote models: OCI manifest → blob size + ranged GGUF header fetch, cached
+               on disk (arch data never changes for a digest).
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from . import gguf
+from .ollama import OllamaClient, base_tag, registry_name
+from .sizing import ModelReq
+
+CACHE_DIR = Path("~/.local/share/quantfit/gguf-cache").expanduser()
+
+
+def _cache_path(name: str, tag: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}__{tag}")
+    return CACHE_DIR / f"{safe}.json"
+
+
+def _meta_from_show(show: dict) -> dict[str, Any]:
+    """/api/show model_info is already the flat gguf kv dict."""
+    return show.get("model_info") or {}
+
+
+def local_arch(name: str, ollama: OllamaClient,
+               tags_entry: dict | None = None,
+               models_dir: str = "") -> dict[str, Any]:
+    weights_gb = (tags_entry or {}).get("size", 0) / gguf.GiB
+    meta = _meta_from_show(ollama.show(name))
+    # MoE/PLE? then we need the tensor table from the local blob — some
+    # tensors (per-layer embeddings) are CPU-mapped and don't use VRAM.
+    if models_dir and any(k.endswith("expert_count") or ".ple." in k
+                          for k in meta):
+        name_only, _, tag = name.partition(":")
+        bp = gguf.local_blob_path(name_only, tag or "latest", models_dir)
+        if bp:
+            try:
+                full = gguf.read_local_meta(bp, want_tensors=True)
+                meta["__tensors__"] = full.get("__tensors__")
+            except OSError:
+                pass
+    a = gguf.meta_to_arch(meta, weights_gb, registry_name(name))
+    det = (tags_entry or {}).get("details") or {}
+    a["quant"] = det.get("quantization_level") or ""
+    a["param_label"] = a["param_label"] or det.get("parameter_size") or ""
+    return a
+
+
+def remote_arch(name: str, tag: str, size_gb: float = 0.0,
+                use_cache: bool = True) -> dict[str, Any]:
+    """Fetch the GGUF header for a registry tag (cached on disk)."""
+    cp = _cache_path(name, tag)
+    if use_cache and cp.exists():
+        try:
+            d = json.loads(cp.read_text())
+            if size_gb:
+                d["weights_gb"] = size_gb
+            return d
+        except (json.JSONDecodeError, OSError):
+            pass
+    info = gguf.manifest_layers(name, tag)
+    blob_gb = (info.get("size") or 0) / gguf.GiB
+    meta, _ = gguf.fetch_remote_meta(name, tag)
+    a = gguf.meta_to_arch(meta, size_gb or blob_gb, registry_name(name))
+    a["weights_gb"] = size_gb or blob_gb
+    try:
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        cp.write_text(json.dumps(a))
+    except OSError:
+        pass
+    return a
+
+
+def to_req(spec: dict, arch: dict, server_kv: str = "q8_0",
+           default_ctx: int = 8192) -> ModelReq:
+    ctx = int(spec.get("ctx") or arch.get("ctx_native") or default_ctx)
+    if ctx <= 0:
+        ctx = default_ctx
+    return ModelReq(
+        name=spec.get("name") or arch["name"],
+        ctx=ctx,
+        kv_type=spec.get("kv_type") or server_kv,
+        offload=float(spec.get("offload", 1.0)),
+        parallel=max(1, int(spec.get("parallel", 1))),
+        weights_gb=float(arch.get("weights_gb") or 0.0),
+        layers=int(arch.get("layers") or 0),
+        attn_layers=int(arch.get("attn_layers") or arch.get("layers") or 0),
+        swa_layers=int(arch.get("swa_layers") or 0),
+        recurrent_layers=int(arch.get("recurrent_layers") or 0),
+        ssm_state_gb=float(arch.get("ssm_state_gb") or 0.0),
+        kv_heads=int(arch.get("kv_heads") or 0),
+        head_dim=int(arch.get("head_dim") or 0),
+        swa_head_dim=int(arch.get("swa_head_dim") or 0),
+        emb=int(arch.get("emb") or 0),
+        ctx_native=int(arch.get("ctx_native") or 0),
+        sliding_window=int(arch.get("sliding_window") or 0),
+        arch=arch.get("arch") or "",
+        quant=arch.get("quant") or "",
+        params=int(arch.get("params") or 0),
+        cpu_weights_gb=float(arch.get("cpu_weights_gb") or 0.0),
+        downloaded=bool(arch.get("downloaded", True)),
+        download_gb=float(arch.get("download_gb") or 0.0),
+    )

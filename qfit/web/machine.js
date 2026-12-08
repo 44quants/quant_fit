@@ -1,0 +1,364 @@
+// QuantFit machine renderer — the computer your models land on.
+// Pure SVG, no deps. Draws a motherboard: CPU, RAM DIMMs, one long
+// PCIe GPU card per detected GPU, a system-RAM column and disk —
+// with segmented memory bars showing where each model's bytes go.
+
+const NS = 'http://www.w3.org/2000/svg';
+
+// per-part shading of a model color
+export function partFill(color, part) {
+  if (part === 'weights') return color;
+  if (part === 'kv') return mix(color, '#ffffff', 0.30);
+  if (part === 'state') return mix(color, '#ffffff', 0.45);
+  if (part === 'compute') return mix(color, '#000000', 0.42);
+  if (part === 'host') return mix(color, '#000000', 0.30);
+  if (part === 'experts' || part === 'cpu-map') return mix(color, '#c9a86a', 0.35);
+  return color;
+}
+function hexRgb(h) {
+  h = h.replace('#', '');
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+export function mix(a, b, f) {
+  const A = hexRgb(a), B = hexRgb(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * f).toString(16).padStart(2, '0')).join('');
+}
+
+function el(tag, attrs = {}, parent = null) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function txt(parent, x, y, s, cls = 'mch-label', anchor = 'start') {
+  const t = el('text', { x, y, class: cls, 'text-anchor': anchor }, parent);
+  t.textContent = s;
+  return t;
+}
+export function fmtGB(x) {
+  if (x == null) return '?';
+  if (x >= 10) return x.toFixed(1);
+  if (x >= 1) return x.toFixed(1);
+  return (x * 1024).toFixed(0) + 'M';
+}
+
+// ---------------------------------------------------------------- machine
+// slots: [{kind:'gpu'|'ram', index, name, capacity_gb, system_gb, used_gb,
+//          free_gb, pct, segments:[{model, part, gb}]}]
+// colors: model -> hex color
+// opts: {highlight: modelName|null, onSegHover(fn), onModelHover(fn)}
+
+export function drawMachine(svg, hw, slots, colors, opts = {}) {
+  svg.innerHTML = '';
+  const gpus = slots.filter(s => s.kind === 'gpu');
+  const ram = slots.find(s => s.kind === 'ram');
+  const hl = opts.highlight || null;
+  // layout: title ~56 | cpu/dimms row → gpuY0 | gpus ×(132+16) | psu ~60
+  const vw = 960;
+  const vh = 268 + gpus.length * 148 + 84;
+  svg.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
+  svg.dataset.vbH = vh;
+
+  const defs = el('defs', {}, svg);
+  defs.innerHTML = `
+    <linearGradient id="board-g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#131722"/><stop offset="1" stop-color="#0e1118"/>
+    </linearGradient>
+    <linearGradient id="card-g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2331"/><stop offset="1" stop-color="#141926"/>
+    </linearGradient>
+    <linearGradient id="cpu-g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a3244"/><stop offset="1" stop-color="#1a2130"/>
+    </linearGradient>
+    <pattern id="dimm-tex" width="3" height="3" patternUnits="userSpaceOnUse">
+      <rect width="3" height="3" fill="#161b26"/>
+      <rect width="1.2" height="3" fill="#1e2534"/>
+    </pattern>`;
+
+  // ---------------- board
+  const board = el('g', {}, svg);
+  el('rect', { x: 8, y: 8, width: vw - 16, height: vh - 16, rx: 18, fill: 'url(#board-g)', class: 'mch-board' }, board);
+  // decorative traces
+  for (let i = 0; i < 14; i++) {
+    const y = 40 + i * ((vh - 80) / 13);
+    el('path', { d: `M 700 ${y} h ${(i % 3) * 40 + 30} v 8 h 60`, class: 'mch-trace' }, board);
+  }
+  for (let i = 0; i < 26; i++) {
+    el('circle', { cx: 30 + (i % 9) * 72, cy: 30 + Math.floor(i / 9) * ((vh - 60) / 2.2), r: 1.4, class: 'mch-via' }, board);
+  }
+  const title = hw.os_name ? `${hw.os_name}` : 'this machine';
+  txt(board, 28, 34, title.toUpperCase(), 'mch-title');
+
+  const segHover = (e, seg, slotName) => {
+    if (!opts.onSegHover) return;
+    if (e.type === 'mouseenter') {
+      opts.onSegHover(`${seg.model} · ${seg.part} · ${fmtGB(seg.gb)} GiB on ${slotName}`, e);
+      opts.onModelHover && opts.onModelHover(seg.model);
+    } else if (e.type === 'mousemove') {
+      opts.onSegHoverMove && opts.onSegHoverMove(e);
+    } else {
+      opts.onSegHover(null);
+      opts.onModelHover && opts.onModelHover(null);
+    }
+  };
+
+  // ---------------- CPU block
+  const cpuX = 40, cpuY = 56, cpuW = 168, cpuH = 168;
+  const cpu = el('g', { transform: `translate(${cpuX},${cpuY})` }, board);
+  el('rect', { x: -10, y: -10, width: cpuW + 20, height: cpuH + 20, rx: 10, class: 'dev-frame' }, cpu);
+  // socket pins
+  for (let i = 0; i < 12; i++) {
+    el('rect', { x: 6 + i * 13.2, y: -6, width: 5, height: 4, fill: '#2b3547', rx: 1 }, cpu);
+    el('rect', { x: 6 + i * 13.2, y: cpuH + 2, width: 5, height: 4, fill: '#2b3547', rx: 1 }, cpu);
+  }
+  el('rect', { x: 8, y: 8, width: cpuW - 16, height: cpuH - 16, rx: 6, fill: 'url(#cpu-g)', stroke: '#39435a' }, cpu);
+  el('rect', { x: 22, y: 22, width: cpuW - 44, height: cpuH - 44, rx: 4, fill: 'none', stroke: '#313c52', 'stroke-dasharray': '3 3' }, cpu);
+  txt(cpu, cpuW / 2, 62, 'CPU', 'mch-big', 'middle');
+  const cpuName = (hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)| CPU/g, '').replace(/@.*/, '').trim();
+  wrapText(cpu, cpuName, cpuW / 2, 80, cpuW - 30, 'mch-cap', 'middle');
+  txt(cpu, cpuW / 2, cpuH - 24, `${hw.cpu_cores || '?'}c · ${hw.cpu_threads || '?'}t`, 'mch-label', 'middle');
+  // CPU activity hint — any cpu offload in plan?
+  const cpuSegs = (ram?.segments || []).filter(s => s.part === 'weights' || s.part === 'kv');
+  if (cpuSegs.length) {
+    txt(cpu, cpuW / 2, cpuH - 8, `▲ ${cpuSegs.length} model${cpuSegs.length > 1 ? 's' : ''} offloaded`, 'mch-cap', 'middle')
+      .setAttribute('fill', 'var(--yellow)');
+  }
+
+  // ---------------- RAM DIMMs (visual) — next to CPU
+  const dimmX0 = cpuX + cpuW + 34, dimmY = 60, dimmH = 158, dimmW = 22, dimmGap = 9;
+  const ramCap = ram ? ram.capacity_gb : hw.ram_total_gb;
+  const ramFull = ram ? (ram.used_gb + ram.system_gb) : hw.ram_used_gb;
+  const nDim = 4;
+  for (let i = 0; i < nDim; i++) {
+    const x = dimmX0 + i * (dimmW + dimmGap);
+    const dg = el('g', {}, board);
+    el('rect', { x: x - 3, y: dimmY - 4, width: dimmW + 6, height: dimmH + 8, rx: 4, class: 'dev-frame' }, dg);
+    el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 2, fill: 'url(#dimm-tex)', stroke: '#2a3347' }, dg);
+    // fill portion — each dimm shows its share of total use
+    const frac = Math.min(1, ramFull / Math.max(1, ramCap));
+    const fh = dimmH * frac;
+    const f = el('rect', { x, y: dimmY + dimmH - fh, width: dimmW, height: fh, fill: 'var(--accent)', opacity: .55, rx: 1 }, dg);
+    // contact pins at bottom
+    el('rect', { x, y: dimmY + dimmH - 6, width: dimmW, height: 6, fill: '#c9a86a', opacity: .5 }, dg);
+    dg.setAttribute('class', 'dimm');
+  }
+  txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY - 16, 'RAM', 'mch-title', 'middle');
+  txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY + dimmH + 26,
+      `${fmtGB(ramFull)} / ${fmtGB(ramCap)}`, 'mch-cap', 'middle');
+
+  // ---------------- disk / models store chip (top right zone)
+  const diskX = 706, diskY = 60;
+  const diskW = Math.min(330, 940 - diskX - 14), diskH = 72;
+  const disk = el('g', { transform: `translate(${diskX},${diskY})` }, board);
+  el('rect', { x: 0, y: 0, width: diskW, height: diskH, rx: 8, class: 'dev-frame' }, disk);
+  el('rect', { x: 10, y: 12, width: 30, height: 48, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, disk);
+  el('circle', { cx: 25, cy: 36, r: 9, fill: 'none', stroke: '#39435a' }, disk);
+  el('circle', { cx: 25, cy: 36, r: 2.5, fill: '#39435a' }, disk);
+  txt(disk, 52, 26, 'MODEL STORE', 'mch-title');
+  txt(disk, 52, 44, hw.ollama_models_dir || '~/.ollama', 'mch-cap');
+  const diskPct = hw.disk_total_gb ? 100 * (hw.disk_total_gb - hw.disk_free_gb) / hw.disk_total_gb : 0;
+  el('rect', { x: 52, y: 52, width: diskW - 64, height: 7, rx: 3.5, class: 'bar-track' }, disk);
+  el('rect', { x: 52, y: 52, width: (diskW - 64) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
+               fill: diskPct > 90 ? 'var(--red)' : 'var(--dim)' }, disk);
+  txt(disk, 52, 50 + 20, `${fmtGB(hw.disk_free_gb)} free`, 'mch-cap');
+
+  // pending downloads note
+  const pulling = opts.pulling || {};
+  const pullNames = Object.keys(pulling).filter(k => pulling[k].status !== 'done');
+  if (pullNames.length) {
+    txt(disk, 52, diskH + 18, `↓ pulling ${pullNames[0]} ${pulling[pullNames[0]].pct ?? ''}%`, 'mch-cap')
+      .setAttribute('fill', 'var(--orange)');
+  }
+
+  // ---------------- system RAM column (far right)
+  const ramColX = diskX, ramColY = diskY + diskH + 30;
+  const ramColW = diskW, ramColH = vh - ramColY - 96;
+  const ramG = el('g', { transform: `translate(${ramColX},${ramColY})` }, board);
+  el('rect', { x: 0, y: 0, width: ramColW, height: ramColH, rx: 8, class: 'dev-frame' }, ramG);
+  txt(ramG, 14, 20, 'SYSTEM RAM', 'mch-title');
+  txt(ramG, ramColW - 12, 20, `${fmtGB(ram?.used_gb + ram?.system_gb)} / ${fmtGB(ramCap)}`, 'mch-cap', 'end');
+  // vertical stacked bar
+  const barX = 14, barY = 30, barW = ramColW - 28, barH = ramColH - 66;
+  el('rect', { x: barX, y: barY, width: barW, height: barH, rx: 5, class: 'bar-track' }, ramG);
+  if (ram) {
+    let acc = 0;
+    const total = Math.max(ram.capacity_gb, 0.01);
+    const segs = [{ model: '', part: 'system', gb: ram.system_gb }, ...ram.segments];
+    const over = (ram.used_gb + ram.system_gb) > ram.capacity_gb;
+    const clip = el('clipPath', { id: 'clip-ram' }, defs);
+    el('rect', { x: barX, y: barY, width: barW, height: barH, rx: 5 }, clip);
+    const ramSeg = el('g', { 'clip-path': 'url(#clip-ram)' }, ramG);
+    for (const s of segs) {
+      const h = barH * s.gb / total;
+      if (h < 0.5) { acc += s.gb; continue; }
+      const y = barY + barH - barH * (acc + s.gb) / total;
+      const r = el('rect', {
+        x: barX + 1, y: y + 0.4, width: barW - 2, height: Math.max(0, h - 0.8),
+        class: 'seg' + segCls(s, hl), rx: 1.5,
+        fill: s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part),
+        'data-model': s.model || '',
+      }, ramSeg);
+      if (s.model) {
+        r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
+        r.addEventListener('mousemove', e => segHover(e, s, 'RAM'));
+        r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
+      }
+      if (h > 13 && s.gb > 0.3) {
+        txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
+            `${s.model ? s.model.split(':')[0].split('/').pop().slice(0, 14) : 'system'} ${fmtGB(s.gb)}`,
+            'seg-label', 'middle');
+      }
+      acc += s.gb;
+    }
+    if (over) {
+      el('rect', { x: -1.5, y: -1.5, width: ramColW + 3, height: ramColH + 3, rx: 9,
+                   fill: 'none', stroke: 'var(--red)', 'stroke-width': 1.6,
+                   'stroke-dasharray': '6 4', opacity: .8 }, ramG);
+      const tag = txt(ramG, ramColW / 2, ramColH - 8,
+          `needs ${fmtGB(ram.used_gb + ram.system_gb - ram.capacity_gb)} more`, 'seg-label', 'middle');
+      tag.setAttribute('fill', 'var(--red)');
+    }
+  }
+
+  // ---------------- GPU cards (the stars)
+  const gpuX0 = 40, gpuY0 = cpuY + cpuH + 44;
+  const gpuW = 640, gpuH = 132, gpuGap = 16;
+  gpus.forEach((g, gi) => {
+    const y = gpuY0 + gi * (gpuH + gpuGap);
+    const gg = el('g', { transform: `translate(${gpuX0},${y})` }, board);
+    // PCIe slot line above the card
+    el('rect', { x: -6, y: -10, width: gpuW + 12, height: 5, rx: 2.5, class: 'pcie-notch' }, gg);
+    // card body
+    el('rect', { x: 0, y: 0, width: gpuW, height: gpuH, rx: 10, fill: 'url(#card-g)', stroke: '#2f3a52', 'stroke-width': 1.2 }, gg);
+    // PCIe connector tab on the left edge
+    el('rect', { x: -8, y: gpuH * 0.3, width: 10, height: gpuH * 0.42, rx: 2, fill: '#c9a86a', opacity: .45 }, gg);
+    // backplate screws
+    [[8, 8], [gpuW - 8, 8], [8, gpuH - 8], [gpuW - 8, gpuH - 8]].forEach(([sx, sy]) =>
+      el('circle', { cx: sx, cy: sy, r: 2.2, fill: '#2b3547' }, gg));
+
+    const hasModels = g.segments.length > 0;
+    // two fans
+    const fanY = gpuH / 2 + 12;
+    [gpuW * 0.13, gpuW * 0.36].forEach(fx => {
+      const fg = el('g', { transform: `translate(${fx},${fanY})`, class: 'fan' + (hasModels ? ' on' : '') }, gg);
+      el('circle', { r: 34, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
+      const blades = el('g', { class: 'blades' }, fg);
+      for (let b = 0; b < 7; b++) {
+        el('path', { d: 'M0 0 C 7 -12 20 -14 27 -8 C 18 -6 9 -3 0 0 Z', fill: '#2b3547',
+                     transform: `rotate(${b * 51.4})` }, blades);
+      }
+      el('circle', { r: 7, fill: '#232b3a', stroke: '#39435a' }, fg);
+      el('circle', { r: 2.4, fill: hasModels ? 'var(--accent)' : '#39435a' }, fg);
+    });
+
+    // shroud header: name + stats (right zone)
+    const rx = gpuW * 0.56;
+    txt(gg, rx, 24, `GPU ${g.index}`, 'mch-title');
+    txt(gg, rx, 42, shortGpu(g.name), 'mch-big');
+    const usedPct = g.pct;
+    txt(gg, gpuW - 18, 24, `${fmtGB(g.used_gb + g.system_gb)} / ${fmtGB(g.capacity_gb)}`, 'mch-label', 'end');
+    txt(gg, gpuW - 18, 40, `${usedPct.toFixed(0)}%`, 'mch-cap', 'end')
+      .setAttribute('fill', usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)');
+
+    // docked model chips — small modules riding the card top-right
+    const docked = [...new Set(g.segments.map(s => s.model))];
+    docked.forEach((mn, di) => {
+      const cw = Math.min(150, 34 + mn.split(':')[0].split('/').pop().length * 6.4);
+      const cx = rx + di * (cw + 8), cy = 52;
+      const cg = el('g', { class: 'mchip', 'data-model': mn }, gg);
+      el('rect', { x: cx, y: cy, width: cw, height: 22, rx: 5,
+                   fill: mix(colors[mn] || '#888', '#000000', 0.55),
+                   stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
+      txt(cg, cx + cw / 2, cy + 15, mn.split(':')[0].split('/').pop().slice(0, 18), 'seg-label', 'middle')
+        .setAttribute('fill', '#e8ecf4');
+      cg.addEventListener('mouseenter', () => opts.onModelHover && opts.onModelHover(mn));
+      cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
+    });
+
+    // VRAM segmented bar along the bottom — full card width
+    const bx = 16, by = gpuH - 40, bw = gpuW - 32, bh = 26;
+    txt(gg, bx, by - 5, 'VRAM', 'mch-cap');
+    el('rect', { x: bx, y: by, width: bw, height: bh, rx: 5, class: 'bar-track' }, gg);
+    let acc = 0;
+    const total = Math.max(g.capacity_gb, 0.01);
+    const segs = [{ model: '', part: 'system', gb: g.system_gb }, ...g.segments];
+    const clipId = `clip-g${gi}`;
+    const clip = el('clipPath', { id: clipId }, defs);
+    el('rect', { x: bx, y: by, width: bw, height: bh, rx: 5 }, clip);
+    const segG = el('g', { 'clip-path': `url(#${clipId})` }, gg);
+    for (const s of segs) {
+      const w = bw * s.gb / total;
+      if (w < 0.4) { acc += s.gb; continue; }
+      const r = el('rect', {
+        x: bx + bw * acc / total, y: by, width: w, height: bh,
+        class: 'seg' + segCls(s, hl),
+        fill: s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part),
+        'data-model': s.model || '',
+      }, segG);
+      if (s.model) {
+        r.addEventListener('mouseenter', e => segHover(e, s, `GPU ${g.index}`));
+        r.addEventListener('mousemove', e => segHover(e, s, `GPU ${g.index}`));
+        r.addEventListener('mouseleave', e => segHover(e, s, `GPU ${g.index}`));
+      }
+      if (w > 46 && s.gb > 0.3) {
+        const first = s.model && !segs.slice(0, segs.indexOf(s)).some(p => p.model === s.model);
+        const lbl = s.model
+          ? (first ? `${s.model.split(':')[0].split('/').pop()} ${fmtGB(s.gb)}`
+                   : `${s.part} ${fmtGB(s.gb)}`)
+          : `sys ${fmtGB(s.gb)}`;
+        const t = txt(segG, bx + bw * acc / total + w / 2, by + bh / 2 + 3, lbl, 'seg-label', 'middle');
+        if (s.part === 'system') t.setAttribute('fill', 'rgba(255,255,255,.5)');
+      }
+      acc += s.gb;
+    }
+    // "free" remainder text inside the bar if there's room
+    const free = g.capacity_gb - g.system_gb - g.used_gb;
+    const freeW = bw * free / total;
+    if (freeW > 50) {
+      txt(segG, bx + bw * acc / total + freeW / 2, by + bh / 2 + 3,
+          `${fmtGB(free)} free`, 'seg-label').setAttribute('fill', 'rgba(160,170,190,.4)');
+    }
+    if (usedPct > 100) {
+      el('rect', { x: -1.5, y: -1.5, width: gpuW + 3, height: gpuH + 3, rx: 11,
+                   fill: 'none', stroke: 'var(--red)', 'stroke-width': 1.6,
+                   'stroke-dasharray': '6 4', opacity: .8 }, gg);
+    }
+  });
+
+  // ---------------- PSU hint bottom-left
+  const psuY = gpuY0 + gpus.length * (gpuH + gpuGap) + 6;
+  if (psuY + 60 < vh) {
+    const psu = el('g', { transform: `translate(${gpuX0},${psuY})` }, board);
+    el('rect', { x: 0, y: 0, width: 200, height: 52, rx: 8, class: 'dev-frame' }, psu);
+    for (let i = 0; i < 12; i++) {
+      el('rect', { x: 14 + (i % 6) * 9, y: 12 + Math.floor(i / 6) * 12, width: 5, height: 8, rx: 1, fill: '#232b3a' }, psu);
+    }
+    txt(psu, 82, 24, 'PSU', 'mch-cap');
+    txt(psu, 82, 38, 'powering the fit', 'mch-cap');
+  }
+  return { height: vh };
+}
+
+function segCls(s, hl) {
+  let c = '';
+  if (hl) c += s.model === hl ? ' hl' : ' dimmed';
+  return c;
+}
+
+function shortGpu(name) {
+  return (name || 'GPU').replace('NVIDIA GeForce ', '').replace('AMD Radeon ', '').slice(0, 20);
+}
+
+function wrapText(parent, s, x, y, maxW, cls, anchor) {
+  // crude wrap into ≤2 lines of ~maxW/5.6 chars
+  const cpl = Math.max(8, Math.floor(maxW / 5.4));
+  const words = s.split(' ');
+  let l1 = '', l2 = '';
+  for (const w of words) {
+    if ((l1 + ' ' + w).trim().length <= cpl) l1 = (l1 + ' ' + w).trim();
+    else l2 = (l2 + ' ' + w).trim();
+  }
+  txt(parent, x, y, l1, cls, anchor);
+  if (l2) txt(parent, x, y + 11, l2.slice(0, cpl * 1.2), cls, anchor);
+}

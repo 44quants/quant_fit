@@ -1,0 +1,738 @@
+// QuantFit UI — model palette → machine → loadout → verify.
+// Dependency-free. Views: #/ (fit), #/verify, #/about.
+import { drawMachine, partFill, mix, fmtGB } from '/machine.js';
+
+const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
+                 '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
+
+const S = {
+  hw: null, models: [], ps: [],
+  loadout: [],            // [{name, ctx, kv_type, offload, parallel}]
+  plan: null, pulls: {},
+  colors: {},             // model -> hex
+  tab: 'installed',
+  regQuery: '', regResults: [], regTags: {},   // name -> [tags]
+  verifying: false, verifyLog: [],
+  serverKv: 'q8_0', ctxCap: 0, ctxDefault: 8192,
+};
+
+const $ = sel => document.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const H = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+
+async function api(path, opts = {}) {
+  if (opts.body && typeof opts.body !== 'string') {
+    opts.body = JSON.stringify(opts.body);
+    opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || d.error || `HTTP ${r.status}`);
+  return d;
+}
+
+function colorFor(name) {
+  if (!S.colors[name]) {
+    const used = Object.values(S.colors);
+    S.colors[name] = PALETTE.find(c => !used.includes(c)) ||
+      PALETTE[Object.keys(S.colors).length % PALETTE.length];
+  }
+  return S.colors[name];
+}
+
+// ------------------------------------------------------------------ tooltip
+let tipEl = null;
+function tip(text, ev) {
+  if (!text) { tipEl?.remove(); tipEl = null; return; }
+  if (!tipEl) { tipEl = H('div'); tipEl.id = 'tip'; document.body.appendChild(tipEl); }
+  tipEl.textContent = text;
+  if (ev) {
+    tipEl.style.left = Math.min(innerWidth - tipEl.offsetWidth - 8, ev.clientX + 12) + 'px';
+    tipEl.style.top = (ev.clientY + 14) + 'px';
+  }
+}
+
+// ------------------------------------------------------------------ data
+async function loadHw() {
+  S.hw = await api('/api/hw');
+  const env = S.hw.ollama_env || {};
+  S.serverKv = env.OLLAMA_KV_CACHE_TYPE || 'f16';
+  S.ctxCap = parseInt(env.OLLAMA_CONTEXT_LENGTH || '0') || 0;
+  const st = $('#ollama-status');
+  if (st) {
+    st.textContent = `ollama ${S.hw.ollama_version || '?'}`;
+    st.className = 'nav-right ' + (S.hw.ollama_up ? 'ok' : 'down');
+  }
+}
+async function loadModels() {
+  const d = await api('/api/models');
+  S.models = d.models || [];
+  S.ps = d.ps || [];
+}
+async function refreshPulls() {
+  const d = await api('/api/pulls');
+  S.pulls = d.pulls || {};
+}
+
+let planTimer = null;
+function schedulePlan() {
+  clearTimeout(planTimer);
+  planTimer = setTimeout(replan, 260);
+}
+async function replan() {
+  if (!S.loadout.length) { S.plan = null; renderMachine(); renderLoadout(); return; }
+  try {
+    S.plan = await api('/api/plan', { method: 'POST', body: { models: S.loadout } });
+  } catch (e) {
+    S.plan = { error: e.message, slots: [], models: [] };
+  }
+  renderMachine(); renderLoadout();
+}
+
+// ------------------------------------------------------------------ palette
+function modelCard(m) {
+  const inLoad = S.loadout.some(l => l.name === m.name);
+  const c = H('div', 'mcard' + (inLoad ? ' in-load' : ''));
+  c.innerHTML = `
+    <div class="mname">${esc(m.name)}</div>
+    <div class="mmeta">
+      <span class="chip acc">${m.size_gb} GB</span>
+      ${m.quant ? `<span class="chip">${m.quant}</span>` : ''}
+      ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
+      ${m.loaded ? '<span class="chip warn">resident</span>' : ''}
+    </div>`;
+  c.title = 'drag to the machine (or click)';
+  attachDrag(c, { name: m.name });
+  c.addEventListener('click', () => { if (!c._dragged) addToLoadout({ name: m.name }); });
+  return c;
+}
+
+function tagRow(base, t) {
+  const full = `${base}:${t.tag}`;
+  const inLoad = S.loadout.some(l => l.name === full);
+  const r = H('div', 'tagrow' + (inLoad ? ' in-load' : ''));
+  r.innerHTML = `<span>${esc(t.tag)}</span>
+    ${t.ctx ? `<span class="chip mini">${esc(t.ctx.replace(' context window',''))}</span>` : ''}
+    <span class="tsize">${esc(t.size || '')}</span>`;
+  attachDrag(r, { name: full, size_gb: t.size_gb });
+  r.addEventListener('click', () => { if (!r._dragged) addToLoadout({ name: full, size_gb: t.size_gb }); });
+  return r;
+}
+
+function regHitCard(hit) {
+  const d = H('div', 'reg-hit');
+  const open = !!S.regTags[hit.name];
+  d.innerHTML = `
+    <div class="rname">${esc(hit.name)}</div>
+    <div class="rdesc">${esc(hit.description || '')}</div>
+    <div class="rmeta">
+      ${hit.downloads ? `<span class="chip mini">${esc(hit.downloads)} pulls</span>` : ''}
+      ${hit.ctx ? `<span class="chip mini">${esc(hit.ctx)} ctx</span>` : ''}
+      ${(hit.sizes || []).slice(0, 4).map(s => `<span class="chip mini">${esc(s)}</span>`).join('')}
+      ${(hit.capabilities || []).map(c => `<span class="chip mini acc">${esc(c)}</span>`).join('')}
+    </div>
+    <div class="reg-tags"></div>`;
+  const tagsBox = d.querySelector('.reg-tags');
+  d.querySelector('.rname').addEventListener('click', async () => {
+    if (!S.regTags[hit.name]) {
+      tagsBox.innerHTML = '<div class="dim" style="font-size:11px">fetching tags…</div>';
+      try {
+        const r = await api(`/api/registry/tags?name=${encodeURIComponent(hit.name)}`);
+        S.regTags[hit.name] = r.tags || [];
+      } catch (e) {
+        tagsBox.innerHTML = `<div class="dim" style="font-size:11px">${esc(e.message)}</div>`;
+        return;
+      }
+      renderPalette();
+      return;
+    }
+    delete S.regTags[hit.name];
+    renderPalette();
+  });
+  if (open) {
+    for (const t of S.regTags[hit.name]) tagsBox.appendChild(tagRow(hit.name, t));
+    if (!S.regTags[hit.name].length)
+      tagsBox.innerHTML = '<div class="dim" style="font-size:11px">no tags found</div>';
+  }
+  return d;
+}
+
+function renderPalette() {
+  const body = $('#pal-body');
+  if (!body) return;
+  body.innerHTML = '';
+  if (S.tab === 'installed') {
+    body.appendChild(H('div', 'pal-hint', 'drag a model onto the machine — or click to add'));
+    const pullAny = Object.entries(S.pulls).filter(([k, v]) => v.status !== 'done' && v.status !== 'error');
+    if (pullAny.length) {
+      const pb = H('div', 'pull-prog');
+      pb.innerHTML = pullAny.map(([n, s]) =>
+        `↓ ${esc(n)} — ${esc(s.status)} ${s.pct != null ? s.pct + '%' : ''}`).join('<br>');
+      body.appendChild(pb);
+    }
+    for (const m of S.models) body.appendChild(modelCard(m));
+  } else {
+    const box = H('div');
+    const inp = H('input', 'pal-search');
+    inp.placeholder = 'search ollama registry… (qwen3, gemma4, …)';
+    inp.value = S.regQuery;
+    inp.addEventListener('input', () => { S.regQuery = inp.value; debSearch(); });
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+    box.appendChild(inp);
+    body.appendChild(box);
+    if (!S.regResults.length && S.regQuery)
+      body.appendChild(H('div', 'pal-hint', 'press enter to search'));
+    for (const hit of S.regResults) body.appendChild(regHitCard(hit));
+  }
+}
+
+let searchTimer = null;
+function debSearch() { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 500); }
+async function doSearch() {
+  if (!S.regQuery.trim()) return;
+  try {
+    const d = await api(`/api/registry/search?q=${encodeURIComponent(S.regQuery.trim())}`);
+    S.regResults = d.models || [];
+  } catch (e) {
+    S.regResults = [];
+  }
+  renderPalette();
+}
+
+// ------------------------------------------------------------------ drag
+let drag = null;
+function attachDrag(el, spec) {
+  el.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0) return;
+    const start = { x: ev.clientX, y: ev.clientY };
+    el.setPointerCapture(ev.pointerId);
+    drag = { spec, started: false, start, el };
+    const move = e => {
+      if (!drag) return;
+      if (!drag.started && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) {
+        drag.started = true;
+        const g = H('div'); g.id = 'ghost';
+        g.textContent = spec.name;
+        document.body.appendChild(g);
+        drag.ghost = g;
+      }
+      if (drag.started) {
+        drag.ghost.style.left = e.clientX + 'px';
+        drag.ghost.style.top = e.clientY + 'px';
+        const over = document.elementFromPoint(e.clientX, e.clientY)
+          ?.closest('.machine, .loadout');
+        $('.machine')?.classList.toggle('drop-hot', !!over);
+      }
+    };
+    const up = e => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      const over = drag?.started && document.elementFromPoint(e.clientX, e.clientY)
+        ?.closest('.machine, .loadout');
+      $('.machine')?.classList.remove('drop-hot');
+      drag?.ghost?.remove();
+      if (drag?.started && over) addToLoadout(drag.spec);
+      el._dragged = !!drag?.started;
+      setTimeout(() => el._dragged = false, 50);
+      drag = null;
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  });
+}
+
+// ------------------------------------------------------------------ loadout
+function addToLoadout(spec) {
+  if (S.loadout.some(l => l.name === spec.name)) return;
+  const isLocal = S.models.some(m => m.name === spec.name);
+  S.loadout.push({
+    name: spec.name,
+    ctx: spec.ctx || 0,            // 0 = server decides (native/cap)
+    kv_type: spec.kv_type || S.serverKv,
+    offload: spec.offload ?? 1.0,
+    parallel: spec.parallel || 1,
+    size_gb: spec.size_gb || 0,
+    downloaded: isLocal || spec.downloaded === true,
+  });
+  colorFor(spec.name);
+  renderLoadout();
+  schedulePlan();
+}
+function removeFromLoadout(name) {
+  S.loadout = S.loadout.filter(l => l.name !== name);
+  delete S.colors[name];
+  renderLoadout(); schedulePlan();
+}
+
+function knob(lm, label, inner) {
+  const row = H('div', 'lm-row');
+  row.appendChild(H('label', null, label));
+  row.appendChild(inner);
+  return row;
+}
+
+function loadoutCard(l, planned) {
+  const color = colorFor(l.name);
+  const d = H('div', 'lm' + (l.open ? ' open' : ''));
+  const total = planned ? planned.total_gb : null;
+  const head = H('div', 'lm-head');
+  head.innerHTML = `
+    <span class="lm-dot" style="background:${color};color:${color}"></span>
+    <span class="lm-name" title="${esc(l.name)}">${esc(l.name)}</span>
+    ${l.downloaded === false ? '<span class="chip pull" title="not pulled yet — verify will download it">pull</span>' : ''}
+    <span class="lm-total">${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
+    <span class="lm-chev">▶</span>
+    <span class="lm-x" title="remove">×</span>`;
+  head.addEventListener('mouseenter', () => highlightModel(l.name));
+  head.addEventListener('mouseleave', () => highlightModel(null));
+  head.querySelector('.lm-x').addEventListener('click', ev => {
+    ev.stopPropagation(); removeFromLoadout(l.name);
+  });
+  head.addEventListener('click', () => { l.open = !l.open; d.classList.toggle('open', l.open); });
+  d.appendChild(head);
+
+  const body = H('div', 'lm-body');
+  // --- context knob
+  const ctxRow = H('div', 'lm-row');
+  ctxRow.appendChild(H('label', null, 'context'));
+  const ctxSlider = H('input'); ctxSlider.type = 'range';
+  const native = planned?.ctx_native || 0;
+  const ctxMax = S.ctxCap && native ? Math.min(S.ctxCap, native)
+                : S.ctxCap || native || 1048576;
+  const ctxMin = 2048;
+  // log-scale slider 0..100 → ctx
+  const toCtx = v => Math.round(ctxMin * Math.pow(ctxMax / ctxMin, v / 100) / 512) * 512;
+  const toVal = c => c <= 0 ? 100 : Math.round(100 * Math.log(Math.max(c, ctxMin) / ctxMin) / Math.log(ctxMax / ctxMin));
+  ctxSlider.min = 0; ctxSlider.max = 100; ctxSlider.step = 0.5;
+  ctxSlider.value = toVal(l.ctx);
+  const ctxVal = H('input'); ctxVal.type = 'text'; ctxVal.className = 'val mono';
+  ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
+  ctxVal.style.width = '70px'; ctxVal.style.border = 'none'; ctxVal.style.background = 'transparent';
+  ctxSlider.addEventListener('input', () => {
+    l.ctx = toCtx(+ctxSlider.value);
+    ctxVal.value = fmtCtx(l.ctx);
+    schedulePlan();
+  });
+  ctxVal.addEventListener('change', () => {
+    const c = parseCtx(ctxVal.value);
+    l.ctx = c || 0;
+    ctxSlider.value = toVal(l.ctx);
+    ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
+    schedulePlan();
+  });
+  ctxRow.appendChild(ctxSlider); ctxRow.appendChild(ctxVal);
+  body.appendChild(ctxRow);
+  const nativeLbl = H('div', null,
+    `<span style="font-size:9.5px;color:var(--dim);font-family:var(--mono)">native ${native ? fmtCtx(native) : '?'} · cap ${S.ctxCap ? fmtCtx(S.ctxCap) : '—'}</span>`);
+  nativeLbl.style.marginLeft = '82px';
+  body.appendChild(nativeLbl);
+
+  // --- kv type
+  const kvSel = H('select');
+  for (const t of ['q8_0', 'f16', 'q4_0']) {
+    const o = H('option', null, t + (t === S.serverKv ? ' (server)' : ''));
+    o.value = t; if (l.kv_type === t) o.selected = true;
+    kvSel.appendChild(o);
+  }
+  kvSel.addEventListener('change', () => { l.kv_type = kvSel.value; schedulePlan(); });
+  body.appendChild(knob(l, 'kv cache', kvSel));
+
+  // --- offload slider
+  const offRow = H('div', 'lm-row');
+  offRow.appendChild(H('label', null, 'gpu layers'));
+  const offS = H('input'); offS.type = 'range';
+  offS.min = 0; offS.max = 100; offS.value = Math.round(l.offload * 100);
+  const offV = H('span', 'val mono', l.offload >= 1 ? 'auto' : Math.round(l.offload * 100) + '%');
+  offS.addEventListener('input', () => {
+    l.offload = +offS.value >= 100 ? 1.0 : +offS.value / 100;
+    offV.textContent = l.offload >= 1 ? 'auto' : offS.value + '%';
+    schedulePlan();
+  });
+  offRow.appendChild(offS); offRow.appendChild(offV);
+  body.appendChild(offRow);
+
+  // --- parallel slots
+  const parSel = H('select');
+  for (const n of [1, 2, 4]) { const o = H('option', null, n + (n === 1 ? ' slot' : ' slots')); o.value = n; if (l.parallel === n) o.selected = true; parSel.appendChild(o); }
+  parSel.addEventListener('change', () => { l.parallel = +parSel.value; schedulePlan(); });
+  body.appendChild(knob(l, 'parallel', parSel));
+
+  // --- breakdown bar
+  if (planned) {
+    const br = H('div', 'lm-break');
+    const parts = [['weights', planned.weights_gb - (planned.cpu_weights_gb || 0)],
+                   ['kv', planned.kv_gb],
+                   ['state', planned.state_gb || 0], ['compute', planned.compute_gb],
+                   ['cpu-map', planned.cpu_weights_gb || 0]];
+    for (const [part, gb] of parts) {
+      if (!gb) continue;
+      const i = H('i');
+      i.style.width = (100 * gb / planned.total_gb) + '%';
+      i.style.background = partFill(color, part);
+      i.title = `${part} ${fmtGB(gb)} GiB`;
+      br.appendChild(i);
+    }
+    body.appendChild(br);
+    const leg = H('div', 'lm-legend');
+    leg.innerHTML = parts.filter(p => p[1] > 0.01)
+      .map(([p, g]) => `<span>${p} ${fmtGB(g)}</span>`).join('')
+      + `<span style="margin-left:auto;color:${'var(--accent)'}">${esc(planned.placement)}</span>`;
+    body.appendChild(leg);
+    for (const w of planned.warnings || [])
+      body.appendChild(H('div', 'lm-warn', '⚠ ' + esc(w)));
+  }
+  if (l.downloaded === false) {
+    const pg = S.pulls[l.name];
+    const note = pg && pg.status !== 'done'
+      ? `pulling… ${pg.status} ${pg.pct != null ? pg.pct + '%' : ''}`
+      : `not downloaded — will pull ≈${fmtGB(planned?.download_gb || l.size_gb || 0)} GiB on test`;
+    body.appendChild(H('div', 'lm-pending', '↓ ' + esc(note)));
+  }
+  d.appendChild(body);
+  return d;
+}
+
+function fmtCtx(c) { return c >= 1024 ? (c / 1024).toFixed(c % 1024 ? 1 : 0) + 'k' : String(c); }
+function parseCtx(s) {
+  const m = String(s).trim().toLowerCase().match(/^([\d.]+)\s*([km])?$/);
+  if (!m) return 0;
+  return Math.round(parseFloat(m[1]) * (m[2] === 'm' ? 1048576 : m[2] === 'k' ? 1024 : 1));
+}
+
+function renderLoadout() {
+  const body = $('#loadout-body');
+  if (!body) return;
+  body.innerHTML = '';
+  if (!S.loadout.length) {
+    body.innerHTML = `<div class="loc-empty"><span class="big">▣</span>
+      drop models here to see<br>how they'd fit</div>`;
+  }
+  const planned = {};
+  for (const m of S.plan?.models || []) planned[m.name] = m;
+  for (const l of S.loadout) body.appendChild(loadoutCard(l, planned[l.name]));
+
+  // footer
+  const foot = $('#loadout-foot');
+  if (foot) {
+    const v = S.plan;
+    let cls = 'ok', vt = 'drop models to begin';
+    if (S.loadout.length && v) {
+      if (!v.fits) { cls = 'bad'; vt = v.verdict || 'over capacity'; }
+      else if (v.verdict?.includes('cpu') || v.verdict?.includes('offload')) { cls = 'warn'; vt = v.verdict; }
+      else { cls = 'ok'; vt = v.verdict || 'fits'; }
+      if (v.error) { cls = 'bad'; vt = v.error; }
+    }
+    foot.innerHTML = `
+      <div class="verdict ${cls}"><span class="v-dot"></span><span>${esc(vt)}</span></div>
+      <div class="foot-acts">
+        <button class="primary" id="btn-verify" ${S.loadout.length && !S.verifying ? '' : 'disabled'}>⚡ test on hardware</button>
+        <button id="btn-clear" ${S.loadout.length ? '' : 'disabled'}>clear</button>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:7px;font-size:11px;color:var(--dim)">
+        <input type="checkbox" id="keep-loaded"> keep models loaded after test
+      </label>
+      <div style="display:flex;gap:7px;margin-top:7px">
+        <button id="btn-save" style="flex:1" ${S.loadout.length ? '' : 'disabled'}>save loadout…</button>
+        <select id="loadout-pick" style="flex:1"><option value="">load…</option></select>
+      </div>`;
+    $('#btn-verify')?.addEventListener('click', startVerify);
+    $('#btn-clear')?.addEventListener('click', () => {
+      S.loadout = []; S.colors = {}; S.plan = null;
+      renderLoadout(); renderMachine();
+    });
+    $('#btn-save')?.addEventListener('click', async () => {
+      const name = prompt('loadout name:');
+      if (!name) return;
+      await api(`/api/loadouts/${encodeURIComponent(name)}`, {
+        method: 'PUT', body: { spec: { models: S.loadout } } });
+      loadLoadouts();
+    });
+    const pick = $('#loadout-pick');
+    for (const lo of S.loadouts || []) {
+      const o = H('option', null, lo.name); o.value = lo.name;
+      pick.appendChild(o);
+    }
+    pick.addEventListener('change', async () => {
+      if (!pick.value) return;
+      const d = await api('/api/loadouts');
+      const lo = (d.loadouts || []).find(x => x.name === pick.value);
+      if (lo) {
+        S.loadout = (lo.spec.models || []).map(m => ({ open: false, ...m }));
+        for (const m of S.loadout) colorFor(m.name);
+        renderLoadout(); schedulePlan();
+      }
+      pick.value = '';
+    });
+  }
+}
+
+// ------------------------------------------------------------------ machine
+let hlModel = null;
+function highlightModel(name) {
+  if (hlModel === name) return;
+  hlModel = name;
+  renderMachine();
+}
+function renderMachine() {
+  const box = $('#machine-box');
+  if (!box || !S.hw) return;
+  let slots;
+  if (S.plan?.slots?.length) {
+    slots = S.plan.slots;
+  } else {
+    slots = S.hw.gpus.map(g => ({
+      kind: 'gpu', index: g.index, name: g.name,
+      capacity_gb: g.vram_gb, system_gb: g.used_gb + (S.hw.reserve?.gpu_gb || 0),
+      used_gb: 0, free_gb: g.free_gb, pct: 0, segments: [],
+    })).concat([{
+      kind: 'ram', index: -1, name: 'System RAM',
+      capacity_gb: S.hw.ram_total_gb, system_gb: S.hw.ram_used_gb + (S.hw.reserve?.ram_gb || 0),
+      used_gb: 0, free_gb: 0, pct: 0, segments: [],
+    }]);
+  }
+  const drawOpts = {
+    highlight: hlModel,
+    pulling: S.pulls,
+    onSegHover: (text, ev) => tip(text, ev),
+    onSegHoverMove: ev => tip(tipEl?.textContent, ev),
+    onModelHover: n => {
+      if (n === hlModel) return;
+      hlModel = n;
+      // cheap highlight: toggle classes, no redraw (keeps hover state)
+      $('#machine-svg').querySelectorAll('.seg').forEach(el => {
+        const m = el.dataset.model;
+        el.classList.toggle('hl', !!n && m === n);
+        el.classList.toggle('dimmed', !!n && m !== n);
+      });
+    },
+  };
+  drawMachine($('#machine-svg'), S.hw, slots, S.colors, drawOpts);
+  // legend
+  const leg = $('#machine-legend');
+  if (leg) {
+    leg.innerHTML = S.loadout.map(l =>
+      `<span class="li" data-m="${esc(l.name)}"><span class="dot" style="background:${colorFor(l.name)}"></span>${esc(l.name)}</span>`).join('');
+    leg.querySelectorAll('.li').forEach(el => {
+      el.addEventListener('mouseenter', () => highlightModel(el.dataset.m));
+      el.addEventListener('mouseleave', () => highlightModel(null));
+    });
+  }
+}
+
+// ------------------------------------------------------------------ verify
+async function startVerify() {
+  if (!S.loadout.length) return;
+  S.verifying = true; S.verifyLog = [];
+  renderLoadout();
+  try {
+    await api('/api/verify', { method: 'POST',
+      body: { models: S.loadout, keep_loaded: $('#keep-loaded')?.checked ?? false } });
+    location.hash = '#/verify';
+  } catch (e) {
+    S.verifying = false;
+    alert(e.message);
+  }
+}
+
+async function renderVerifyView(root) {
+  root.innerHTML = `<div class="verify-wrap">
+    <div class="page-head"><h1>Verify <span class="sub">predicted vs measured</span></h1>
+      <span class="grow"></span>
+      <button id="v-refresh">refresh</button></div>
+    <div class="vlive hidden" id="vlive">
+      <h2>live</h2><div class="vlive-log" id="vlive-log"></div>
+    </div>
+    <div id="vlist"></div>
+  </div>`;
+  $('#v-refresh').addEventListener('click', () => renderVerifyView(root));
+  const d = await api('/api/verifications');
+  const box = $('#vlist');
+  for (const v of (d.items || [])) {
+    const card = H('div', 'card');
+    card.style.marginBottom = '10px';
+    const when = new Date(v.ts * 1000).toLocaleString();
+    const models = v.results.models || [];
+    const avg = v.results.avg_abs_error_pct;
+    card.innerHTML = `
+      <div style="display:flex;align-items:baseline;gap:10px;cursor:pointer" class="v-head">
+        <b class="mono">#${v.id}</b><span class="dim">${when}</span>
+        <span class="grow" style="flex:1"></span>
+        ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">avg |err| ${avg}%</span>` : ''}
+      </div>
+      <div class="v-detail" style="display:none;margin-top:10px"></div>`;
+    const det = card.querySelector('.v-detail');
+    card.querySelector('.v-head').addEventListener('click', () => {
+      det.style.display = det.style.display === 'none' ? 'block' : 'none';
+    });
+    let rows = models.map(r => {
+      const a = r.actual || {};
+      const err = r.error_pct;
+      const errCls = err == null ? '' : Math.abs(err) < 8 ? 'delta-ok' : Math.abs(err) < 20 ? 'delta-warn' : 'delta-bad';
+      const gpuD = Object.entries(a.gpu_delta || {}).map(([i, g]) => `gpu${i} +${g}`).join(' ');
+      return `<tr>
+        <td class="mono">${esc(r.name)}</td>
+        <td class="num">${r.ctx ? fmtCtx(r.ctx) : ''}</td>
+        <td class="num">${r.predicted?.vram_gb ?? '?'}</td>
+        <td class="num">${a.vram_gb ?? '—'}</td>
+        <td class="num ${errCls}">${err != null ? (err > 0 ? '+' : '') + err + '%' : '—'}</td>
+        <td class="mono" style="font-size:11px">${esc(a.processor || r.error || '')}</td>
+        <td class="dim" style="font-size:10.5px">${esc(gpuD)}</td>
+      </tr>`;
+    }).join('');
+    det.innerHTML = `<table><thead><tr>
+      <th>model</th><th class="num">ctx</th><th class="num">pred vram GiB</th>
+      <th class="num">actual GiB</th><th class="num">err</th><th>processor</th><th>gpu delta</th>
+      </tr></thead><tbody>${rows}</tbody></table>`;
+    card.appendChild(det);
+    box.appendChild(card);
+  }
+  if (!(d.items || []).length)
+    box.innerHTML = '<div class="card dim" style="padding:30px;text-align:center">no verifications yet — build a loadout and hit ⚡</div>';
+  pollVerifyStatus();
+}
+
+async function pollVerifyStatus() {
+  try {
+    const s = await api('/api/verify/status');
+    S.verifying = !!s.running;
+    if (s.running || S.verifyLog.length) {
+      const vl = $('#vlive');
+      if (vl) {
+        vl.classList.remove('hidden');
+        const log = $('#vlive-log');
+        log.innerHTML = S.verifyLog.map(l =>
+          `<div class="le"><span class="lk">${esc(l.ev)}</span> ${esc(l.model)} ${esc(l.msg)}</div>`).join('');
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+  } catch (e) {}
+}
+
+// ------------------------------------------------------------------ views
+function viewFit(root) {
+  root.innerHTML = `
+    <div class="fit-wrap">
+      <div class="pal">
+        <div class="pal-tabs">
+          <button data-tab="installed" class="${S.tab === 'installed' ? 'on' : ''}">installed</button>
+          <button data-tab="registry" class="${S.tab === 'registry' ? 'on' : ''}">registry</button>
+        </div>
+        <div class="pal-body" id="pal-body"></div>
+      </div>
+      <div class="stage">
+        <div class="stage-scroll">
+          <div class="machine" id="machine-box">
+            <svg id="machine-svg"></svg>
+            <div class="mlegend" id="machine-legend"></div>
+            <div class="shade-legend">
+              <span><span class="sw" style="background:#5eead4"></span>weights</span>
+              <span><span class="sw" style="background:${mix('#5eead4','#ffffff',0.3)}"></span>kv cache</span>
+              <span><span class="sw" style="background:${mix('#5eead4','#000000',0.42)}"></span>compute</span>
+              <span><span class="sw" style="background:#39414f"></span>system</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="loadout">
+        <div class="loadout-head">
+          <h2>loadout <span class="dim" style="font-weight:400">· drag here or onto the machine</span></h2>
+        </div>
+        <div class="loadout-body" id="loadout-body"></div>
+        <div class="loadout-foot" id="loadout-foot"></div>
+      </div>
+    </div>`;
+  root.querySelectorAll('.pal-tabs button').forEach(b =>
+    b.addEventListener('click', () => {
+      S.tab = b.dataset.tab;
+      root.querySelectorAll('.pal-tabs button').forEach(x => x.classList.toggle('on', x === b));
+      renderPalette();
+    }));
+  // dropping anywhere on the stage works too
+  renderPalette(); renderLoadout(); renderMachine();
+}
+
+function viewAbout(root) {
+  root.innerHTML = `<div class="verify-wrap"><div class="card" style="max-width:640px">
+    <h1>QuantFit</h1>
+    <p class="dim">Local Models Sizing — predict how ollama models fit your GPUs, RAM and CPU before loading them.</p>
+    <p>Every model in the loadout is sized as <b>weights + KV cache + compute reserve</b>,
+    then packed onto your hardware the way the ollama scheduler would do it:
+    single GPU if it fits, layers spread across cards, else CPU offload into RAM.</p>
+    <p>Knobs: <b>context length</b> and <b>KV-cache type</b> change the KV block;
+    <b>gpu layers</b> pins the offload fraction; <b>parallel</b> multiplies KV per slot.
+    Non-downloaded registry models get their real architecture from the GGUF header
+    (ranged fetch) — and are pulled automatically when you test.</p>
+    <p><b>⚡ test on hardware</b> loads the models for real, reads <code>ollama ps</code>
+    and nvidia-smi deltas, and scores the prediction.</p>
+    <p class="dim">ollama env detected: kv=${esc(S.serverKv)} ctx_cap=${S.ctxCap || '—'}</p>
+  </div></div>`;
+}
+
+// ------------------------------------------------------------------ boot + sse
+async function route() {
+  const root = $('#app');
+  const h = location.hash || '#/';
+  document.querySelectorAll('nav a[data-nav]').forEach(a =>
+    a.classList.toggle('active', a.getAttribute('href') === h));
+  if (h.startsWith('#/verify')) await renderVerifyView(root);
+  else if (h.startsWith('#/about')) viewAbout(root);
+  else viewFit(root);
+}
+
+function connectSse() {
+  const es = new EventSource('/api/events');
+  es.onmessage = e => {
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    if (ev.kind === 'pull') {
+      S.pulls[ev.name] = { status: ev.status, pct: ev.pct };
+      if (ev.status === 'done') loadModels().then(() => { renderPalette(); });
+      if (S.tab === 'installed') renderPalette();
+      renderLoadout(); renderMachine();
+    } else if (ev.kind === 'verify') {
+      S.verifyLog.push(ev);
+      if (S.verifyLog.length > 400) S.verifyLog.shift();
+      pollVerifyStatus();
+    } else if (ev.kind === 'verify_done') {
+      S.verifying = false;
+      if ((location.hash || '#/').startsWith('#/verify')) route();
+      pollVerifyStatus();
+    }
+  };
+  es.onerror = () => setTimeout(connectSse, 4000);
+}
+
+async function boot() {
+  // one-click login: /?token=<tok> → trade for the cookie, scrub the URL
+  const q = new URLSearchParams(location.search);
+  if (q.get('token')) {
+    try {
+      await fetch('/api/login', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: q.get('token') }) });
+    } catch (e) {}
+    history.replaceState(null, '', location.pathname + location.hash);
+  }
+  await loadHw();
+  await Promise.all([loadModels(), refreshPulls()]);
+  S.loadouts = (await api('/api/loadouts')).loadouts || [];
+  window.addEventListener('hashchange', route);
+  connectSse();
+  route();
+  // refresh hardware + residency every so often
+  setInterval(async () => {
+    try { await loadHw(); await loadModels(); } catch (e) {}
+  }, 15000);
+}
+async function loadLoadouts() {
+  S.loadouts = (await api('/api/loadouts')).loadouts || [];
+  renderLoadout();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  boot().catch(e => {
+    $('#app').innerHTML = `<div class="loading">failed to start: ${esc(e.message)}</div>`;
+  });
+});

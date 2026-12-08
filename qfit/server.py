@@ -1,0 +1,539 @@
+"""QuantFit server — REST + SSE + static UI.
+
+qfit serve → http://127.0.0.1:8401
+
+Every endpoint needs the auth token (Bearer or qfit_token cookie) except
+/api/health, /api/login, and static assets. `qfit token` prints it.
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import queue
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import __version__, registry, sizing
+from .config import Config, ensure_token
+from .db import DB
+from .hw import Hardware, detect, ollama_server_env
+from .ollama import OllamaClient, model_name_ok, registry_name, base_tag
+from . import resolve, verify as verify_mod
+from .verify import VerifyEvent
+
+WEB = Path(__file__).parent / "web"
+
+
+class PullBody(BaseModel):
+    name: str
+
+
+class ModelSpec(BaseModel):
+    name: str
+    ctx: int | None = None
+    kv_type: str | None = None
+    offload: float = 1.0
+    parallel: int = 1
+    # for registry models: tag + known size/arch override
+    size_gb: float | None = None
+
+
+class PlanBody(BaseModel):
+    models: list[ModelSpec]
+
+
+class VerifyBody(BaseModel):
+    models: list[ModelSpec]
+    keep_loaded: bool = False
+    pull_missing: bool = True
+
+
+class LoadoutBody(BaseModel):
+    spec: dict
+
+
+class LoginBody(BaseModel):
+    token: str
+
+
+class Bus:
+    """SSE fan-out — worker threads publish, async subscribers consume."""
+
+    def __init__(self) -> None:
+        self._subs: list[asyncio.Queue] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def publish(self, ev: dict) -> None:
+        if self._loop:
+            for q in list(self._subs):
+                self._loop.call_soon_threadsafe(q.put_nowait, ev)
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+        self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        if q in self._subs:
+            self._subs.remove(q)
+
+
+class State:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.db = DB(cfg.db_path)
+        self.ollama = OllamaClient(cfg.ollama_url)
+        self.bus = Bus()
+        self.pulls: dict[str, dict] = {}
+        self.verify_job: dict = {"running": False}
+        self._arch_cache: dict[str, tuple[float, dict]] = {}   # name → (ts, arch)
+        self._tags_cache: tuple[float, list] = (0.0, [])
+        self._hw: Hardware | None = None
+        self._hw_ts = 0.0
+        self._lock = threading.Lock()
+
+    def hw(self, max_age: float = 10.0) -> Hardware:
+        now = time.time()
+        if self._hw is None or now - self._hw_ts > max_age:
+            self._hw = detect(self.cfg)
+            self._hw_ts = now
+        return self._hw
+
+    def tags(self, max_age: float = 20.0) -> list[dict]:
+        now = time.time()
+        if now - self._tags_cache[0] > max_age:
+            self._tags_cache = (now, self.ollama.list_models())
+        return self._tags_cache[1]
+
+    def tag_entry(self, name: str) -> dict | None:
+        rn = registry_name(name)
+        for m in self.tags():
+            if registry_name(m.get("name") or "") == rn or m.get("model") == name:
+                return m
+        return None
+
+    def arch(self, name: str, tag_size_gb: float = 0.0,
+             force: bool = False) -> dict:
+        """Resolve arch info for a model — local via /api/show, remote via
+        ranged GGUF fetch (cached on disk)."""
+        now = time.time()
+        hit = self._arch_cache.get(name)
+        if hit and not force and now - hit[0] < 120:
+            return hit[1]
+        entry = self.tag_entry(name)
+        if entry is not None:
+            a = resolve.local_arch(entry.get("name") or name, self.ollama,
+                                   entry,
+                                   models_dir=self.hw().ollama_models_dir)
+            a["downloaded"] = True
+        else:
+            base, tag = base_tag(name)
+            a = resolve.remote_arch(base, tag, tag_size_gb)
+            a["downloaded"] = False
+            a["download_gb"] = a.get("weights_gb") or tag_size_gb
+        self._arch_cache[name] = (now, a)
+        return a
+
+    def reqs(self, specs: list[ModelSpec]) -> list[sizing.ModelReq]:
+        env = ollama_server_env(self.cfg.ollama_conf)
+        server_kv = env.get("OLLAMA_KV_CACHE_TYPE", "f16")
+        ctx_cap = int(env.get("OLLAMA_CONTEXT_LENGTH") or 0)
+        reqs = []
+        for s in specs:
+            if not model_name_ok(s.name):
+                raise ValueError(f"invalid model name: {s.name!r}")
+            a = self.arch(s.name, s.size_gb or 0.0)
+            spec = s.model_dump()
+            if ctx_cap and spec.get("ctx") and spec["ctx"] > ctx_cap:
+                spec["ctx"] = ctx_cap
+            r = resolve.to_req(spec, a, server_kv=server_kv)
+            reqs.append(r)
+        return reqs
+
+    def plan_for(self, specs: list[ModelSpec]) -> dict:
+        reqs = self.reqs(specs)
+        env = ollama_server_env(self.cfg.ollama_conf)
+        ctx_cap = int(env.get("OLLAMA_CONTEXT_LENGTH") or 0)
+        return sizing.plan(reqs, self.hw(),
+                           gpu_reserve_gb=self.cfg.gpu_reserve_gb,
+                           ram_reserve_gb=self.cfg.ram_reserve_gb,
+                           ctx_cap=ctx_cap)
+
+    def predicted_vram(self, plan: dict) -> dict[str, dict]:
+        """model name → predicted {vram_gb, ram_gb} from a plan result."""
+        out: dict[str, dict] = {}
+        per_model = {m["name"]: m for m in plan.get("models", [])}
+        for m_name, m in per_model.items():
+            vram = ram = 0.0
+            for slot in plan.get("slots", []):
+                for seg in slot.get("segments", []):
+                    if seg["model"] != m_name:
+                        continue
+                    if slot["kind"] == "gpu":
+                        vram += seg["gb"]
+                    else:
+                        ram += seg["gb"]
+            out[m_name] = {"vram_gb": round(vram, 2), "ram_gb": round(ram, 2)}
+        return out
+
+
+# ------------------------------------------------------------ pull worker
+
+def _pull_worker(state: State, name: str) -> None:
+    def prog(ev: dict) -> None:
+        st = state.pulls.get(name, {})
+        st["status"] = ev.get("status", st.get("status", ""))
+        if ev.get("total") and ev.get("completed") is not None:
+            st["pct"] = round(100 * ev["completed"] / ev["total"], 1)
+            st["done_gb"] = round(ev["completed"] / 1e9, 2)
+            st["total_gb"] = round(ev["total"] / 1e9, 2)
+        state.bus.publish({"kind": "pull", "name": name, **st})
+    try:
+        state.ollama.pull(name, prog)
+        state.pulls[name].update({"status": "done", "pct": 100.0})
+        state._tags_cache = (0.0, [])   # force refresh
+        state.bus.publish({"kind": "pull", "name": name, "status": "done", "pct": 100.0})
+    except Exception as e:
+        state.pulls[name].update({"status": "error", "error": str(e)[:300]})
+        state.bus.publish({"kind": "pull", "name": name,
+                           "status": "error", "error": str(e)[:300]})
+
+
+def _verify_worker(state: State, specs: list[ModelSpec], body: VerifyBody) -> None:
+    job = state.verify_job
+    try:
+        reqs = state.reqs(specs)
+        plan = state.plan_for(specs)
+        job["plan"] = plan
+        predicted = state.predicted_vram(plan)
+
+        def on_ev(e: VerifyEvent) -> None:
+            state.bus.publish({"kind": "verify", "ev": e.kind,
+                               "model": e.model, "msg": e.msg, "data": e.data})
+            if e.kind == "pull":
+                st = state.pulls.setdefault(e.model, {})
+                st["status"] = e.msg or "pulling"
+                if e.data.get("pct") is not None:
+                    st["pct"] = e.data["pct"]
+
+        results = verify_mod.verify(
+            reqs, predicted, state.ollama, event=on_ev,
+            keep_loaded=body.keep_loaded, pull_missing=body.pull_missing)
+        vid = state.db.add_verification(
+            {"specs": [s.model_dump() for s in specs], "plan": plan},
+            results)
+        results["id"] = vid
+        job.update({"running": False, "last": results})
+        state.bus.publish({"kind": "verify_done", "id": vid,
+                           "results": results})
+    except Exception as e:
+        job.update({"running": False, "error": str(e)[:400]})
+        state.bus.publish({"kind": "verify_done", "error": str(e)[:400]})
+
+
+# ------------------------------------------------------------ app
+
+def create_app(cfg: Config | None = None) -> FastAPI:
+    cfg = cfg or Config()
+    state = State(cfg)
+    token = ensure_token(cfg.conf_dir)
+    app = FastAPI(title="QuantFit", version=__version__)
+    app.state.qf = state
+
+    @app.middleware("http")
+    async def auth(request: Request, call_next):
+        p = request.url.path
+        public = (p.startswith("/api/health") or p == "/api/login"
+                  or p == "/login" or p.startswith("/static/")
+                  or p in ("/style.css", "/app.js", "/machine.js",
+                           "/logo.svg", "/favicon.svg", "/favicon.ico"))
+        if not public:
+            ok = (request.headers.get("authorization") == f"Bearer {token}"
+                  or request.cookies.get("qfit_token") == token
+                  or request.query_params.get("token") == token)
+            if not ok:
+                if p.startswith("/api/"):
+                    return JSONResponse({"detail": "unauthorized"}, 401)
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse("/login")
+        return await call_next(request)
+
+    @app.on_event("startup")
+    async def _startup():
+        state.bus.bind(asyncio.get_running_loop())
+
+    # ---------------- meta
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "version": __version__,
+                "ollama": state.ollama.version() if state.ollama.up() else None}
+
+    @app.post("/api/login")
+    def login(body: LoginBody):
+        if hmac.compare_digest(body.token.strip(), token):
+            r = JSONResponse({"ok": True})
+            r.set_cookie("qfit_token", token, httponly=True, samesite="lax")
+            return r
+        return JSONResponse({"ok": False}, 401)
+
+    @app.get("/login")
+    def login_page():
+        return FileResponse(WEB / "login.html")
+
+    @app.get("/api/agent")
+    def agent_manifest():
+        return {
+            "app": "quantfit", "version": __version__,
+            "motto": "Local Models Sizing",
+            "concepts": {
+                "plan": "predicted memory layout for a set of models "
+                        "(weights + KV cache + compute reserve) across GPUs/RAM",
+                "verify": "actually load the models, measure ollama ps + "
+                          "nvidia-smi, compare with the plan",
+                "loadout": "named saved set of models + knobs",
+            },
+            "endpoints": {
+                "GET /api/hw": "detected hardware + ollama server env",
+                "GET /api/models": "local models (size, quant, arch, ps state)",
+                "GET /api/models/{name}/arch": "full arch detail incl. remote",
+                "GET /api/registry/search?q=": "search ollama.com",
+                "GET /api/registry/tags?name=": "tags/sizes for a model",
+                "POST /api/models/pull": "{name} → pull job (see /api/pulls)",
+                "GET /api/pulls": "pull job states",
+                "POST /api/plan": "{models:[{name,ctx,kv_type,offload,parallel}]} → layout",
+                "POST /api/verify": "{models:[...], keep_loaded} → real load test",
+                "GET /api/verify/status": "verify job state",
+                "GET /api/verifications": "history",
+                "POST /api/models/{name}/unload": "evict from VRAM",
+                "GET /api/ps": "resident models",
+                "GET|PUT|DELETE /api/loadouts[/{name}]": "saved plans",
+                "GET /api/events": "SSE: pull/verify progress",
+            },
+        }
+
+    @app.get("/api/events")
+    async def events(request: Request):
+        q = state.bus.subscribe()
+
+        async def gen():
+            try:
+                yield "retry: 2000\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        ev = await asyncio.wait_for(q.get(), timeout=15)
+                        yield f"data: {json.dumps(ev)}\n\n"
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+            finally:
+                state.bus.unsubscribe(q)
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    # ---------------- hardware
+
+    @app.get("/api/hw")
+    def hardware():
+        hw = detect(state.cfg)
+        env = ollama_server_env(state.cfg.ollama_conf)
+        return {**hw.to_dict(),
+                "ollama_env": env,
+                "ollama_version": state.ollama.version(),
+                "ollama_up": state.ollama.up(),
+                "reserve": {"gpu_gb": state.cfg.gpu_reserve_gb,
+                            "ram_gb": state.cfg.ram_reserve_gb}}
+
+    # ---------------- models
+
+    def _model_row(m: dict, ps_names: set[str]) -> dict:
+        entry_ps = None
+        return {
+            "name": registry_name(m.get("name") or ""),
+            "raw_name": m.get("name"),
+            "size_gb": round((m.get("size") or 0) / 1e9, 2),
+            "size_gib": round((m.get("size") or 0) / 1024**3, 2),
+            "quant": (m.get("details") or {}).get("quantization_level", ""),
+            "param_size": (m.get("details") or {}).get("parameter_size", ""),
+            "family": (m.get("details") or {}).get("family", ""),
+            "modified_at": m.get("modified_at", ""),
+            "loaded": (m.get("name") in ps_names
+                       or registry_name(m.get("name") or "") in ps_names),
+        }
+
+    @app.get("/api/models")
+    def models():
+        try:
+            tags = state.tags(max_age=0)
+        except Exception as e:
+            return JSONResponse({"error": f"ollama unreachable: {e}"}, 502)
+        try:
+            ps = state.ollama.ps()
+            ps_names = {p.get("name") for p in ps} | \
+                       {registry_name(p.get("name") or "") for p in ps}
+        except Exception:
+            ps_names = set()
+        rows = [_model_row(m, ps_names) for m in tags]
+        return {"models": rows, "ps": [
+            {"name": p.get("name"), "size_gb": round((p.get("size") or 0)/1e9, 2),
+             "vram_gb": round((p.get("size_vram") or 0)/1e9, 2),
+             "context_length": p.get("context_length"),
+             "processor": p.get("processor"), "expires_at": p.get("expires_at")}
+            for p in ps]}
+
+    @app.get("/api/models/{name:path}/arch")
+    def model_arch(name: str, size_gb: float = 0.0):
+        if not model_name_ok(name):
+            return JSONResponse({"error": "invalid name"}, 400)
+        try:
+            return state.arch(name, size_gb)
+        except httpx.HTTPStatusError as e:
+            return JSONResponse({"error": f"registry HTTP {e.response.status_code}"}, 502)
+        except Exception as e:
+            return JSONResponse({"error": str(e)[:300]}, 502)
+
+    @app.get("/api/ps")
+    def ps():
+        try:
+            return {"models": state.ollama.ps()}
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, 502)
+
+    # ---------------- registry
+
+    @app.get("/api/registry/search")
+    def reg_search(q: str):
+        q = q.strip()
+        if not q or len(q) > 200:
+            return JSONResponse({"error": "q required"}, 400)
+        try:
+            return {"models": registry.search(q)}
+        except Exception as e:
+            return JSONResponse({"error": f"registry unreachable: {e}"}, 502)
+
+    @app.get("/api/registry/tags")
+    def reg_tags(name: str):
+        if not model_name_ok(name):
+            return JSONResponse({"error": "invalid name"}, 400)
+        try:
+            return {"name": name, "tags": registry.tags(name)}
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                return JSONResponse({"error": f"'{name}' not found"}, 404)
+            return JSONResponse({"error": str(e)}, 502)
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, 502)
+
+    # ---------------- pulls / loads
+
+    @app.post("/api/models/pull")
+    def pull(body: PullBody):
+        name = body.name.strip()
+        if not model_name_ok(name):
+            return JSONResponse({"error": "invalid name"}, 400)
+        cur = state.pulls.get(name)
+        if cur and cur["status"] not in ("done", "error"):
+            return {"ok": True, "already_pulling": True}
+        state.pulls[name] = {"status": "starting", "pct": None}
+        threading.Thread(target=_pull_worker, args=(state, name),
+                         daemon=True).start()
+        return {"ok": True}
+
+    @app.get("/api/pulls")
+    def pulls():
+        return {"pulls": state.pulls}
+
+    @app.post("/api/models/{name:path}/unload")
+    def unload(name: str):
+        state.ollama.unload(name)
+        return {"ok": True}
+
+    @app.delete("/api/models/{name:path}")
+    def delete_model(name: str):
+        if not model_name_ok(name):
+            return JSONResponse({"error": "invalid name"}, 400)
+        try:
+            state.ollama.delete(name)
+            state._tags_cache = (0.0, [])
+            return {"ok": True}
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, 502)
+
+    # ---------------- plan / verify
+
+    @app.post("/api/plan")
+    def plan(body: PlanBody):
+        try:
+            return state.plan_for(body.models)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, 400)
+        except Exception as e:
+            return JSONResponse({"error": str(e)[:300]}, 502)
+
+    @app.post("/api/verify")
+    def verify(body: VerifyBody):
+        if state.verify_job.get("running"):
+            return JSONResponse({"error": "a verification is already running"},
+                                409)
+        state.verify_job = {"running": True, "started": time.time()}
+        threading.Thread(target=_verify_worker, args=(state, body.models, body),
+                         daemon=True).start()
+        return {"ok": True}
+
+    @app.get("/api/verify/status")
+    def verify_status():
+        return state.verify_job
+
+    @app.get("/api/verifications")
+    def verifications():
+        return {"items": state.db.verifications()}
+
+    @app.get("/api/verifications/{vid}")
+    def verification(vid: int):
+        v = state.db.verification(vid)
+        return v or JSONResponse({"error": "not found"}, 404)
+
+    # ---------------- loadouts
+
+    @app.get("/api/loadouts")
+    def loadouts():
+        return {"loadouts": state.db.loadouts()}
+
+    @app.put("/api/loadouts/{name}")
+    def save_loadout(name: str, body: LoadoutBody):
+        state.db.save_loadout(name, body.spec)
+        return {"ok": True}
+
+    @app.delete("/api/loadouts/{name}")
+    def del_loadout(name: str):
+        return {"ok": state.db.delete_loadout(name)}
+
+    # ---------------- static
+
+    @app.get("/")
+    def index():
+        return FileResponse(WEB / "index.html")
+
+    app.mount("/", StaticFiles(directory=str(WEB)), name="static")
+    return app
+
+
+def serve(cfg: Config | None = None) -> None:
+    cfg = cfg or Config()
+    app = create_app(cfg)
+    uvicorn.run(app, host="127.0.0.1", port=cfg.port, log_level="warning")

@@ -1,0 +1,95 @@
+# AGENTS.md — driving QuantFit
+
+QuantFit predicts how ollama models fit GPU VRAM / system RAM / CPU
+*before* loading them — and can verify the prediction by actually
+loading. Motto: "Local Models Sizing."
+
+## Stack
+
+`uv` + Python 3.12, typer CLI `qfit`, FastAPI + uvicorn (port **8401**),
+stdlib sqlite3, dependency-free vanilla JS + SVG. Same conventions as
+quant_flow/quant_sieve — keep it dependency-free; new JS libs need a
+reason.
+
+## Orientation
+
+- **Server**: `uv run qfit serve` → `http://127.0.0.1:8401`.
+- **Auth**: Bearer or `qfit_token` cookie; token at
+  `~/.config/quantfit/token` (`qfit token` prints it + login URL).
+- **Config**: `~/.config/quantfit/config.toml`; ollama server env is
+  parsed from `OLLAMA_CONF` (default `/etc/ollama.conf`) — KV type,
+  ctx cap, sched-spread etc. all come from there.
+- **DB**: `~/.local/share/quantfit/qfit.db` — verifications + saved
+  loadouts. GGUF-header cache: `~/.local/share/quantfit/gguf-cache/`.
+
+## CLI
+
+```bash
+uv run qfit hw | models | search <q> | tags <name>
+uv run qfit fit <model...> [--ctx N] [--kv q8_0] [--offload f] [--parallel n]
+uv run qfit verify <model...> [--ctx N] [--keep]   # loads for real!
+uv run qfit pull <name> ; qfit ps ; qfit unload <name>
+uv run qfit token ; qfit serve
+```
+
+`verify` LOADS the models in ollama (pulls them if missing) and scores
+predicted `size_vram` vs `/api/ps`. It unloads afterwards unless --keep.
+
+## API essentials
+
+```bash
+TOKEN=$(cat ~/.config/quantfit/token); H="Authorization: Bearer $TOKEN"
+curl -H "$H" :8401/api/hw            # detected hardware + ollama env
+curl -H "$H" :8401/api/models        # palette: installed + arch info
+curl -H "$H" -X POST :8401/api/plan -d '{"models":[{"name":"llama3.1:8b","ctx":8192}]}'
+curl -H "$H" ':8401/api/resolve?name=smollm2:135m'   # remote GGUF probe
+curl -H "$H" ':8401/api/registry/search?q=qwen3'
+curl -H "$H" -X POST :8401/api/pulls -d '{"name":"smollm2:135m"}'
+curl -H "$H" -X POST :8401/api/verify -d '{"models":[...],"keep_loaded":false}'
+curl -H "$H" :8401/api/verifications | :8401/api/loadouts
+curl -N -H "$H" :8401/api/events     # SSE: pull/verify progress
+```
+
+## The sizing model (sizing.py) — calibrated, don't fiddle blindly
+
+Verified against `journalctl -u ollama` + `/api/ps` on 2× RTX 3090,
+ollama 0.40.21:
+
+- **KV** formula is exact: `ctx·attn_layers·kv_heads·head_dim·2·elem_b`
+  (q8_0=1.0625, f16=2, q4_0=0.5625). Hybrid archs: only non-recurrent
+  layers (`attention.recurrent_layers` bool list) scale with ctx; SSM
+  layers hold fixed `inner_size·state_size·4B` state. gemma4 sliding
+  layers cap at `sliding_window` with `key_length_swa`.
+- **compute** per device: `max(200+2.4·ctx_k, 1.72e-7·emb_scale·ctx²)`
+  MiB — superlinear, dominates at ≥64k. Host side ≈ 0.38× device total
+  + 0.28 GiB CPU_Mapped stub in RAM.
+- **CPU-mapped weights**: ollama keeps `per_layer_token_embd` tensors
+  (PLE tables, e.g. qwen4exp's 13.1 GiB) in host RAM even at "100% GPU"
+  — NOT MoE experts (those all go to VRAM; measured). Needs the GGUF
+  tensor table — `gguf.parse_header(want_tensors=True)`; fetch is gated
+  on `expert_count`/`.ple.` keys so normal models stay at ~2MB.
+- **split decision**: ollama predicts pessimistically — full weight
+  bytes (CPU-mapped included) + KV at **f16** + compute; single GPU if
+  that + 0.45 GiB ≤ free, else spread ∝ free VRAM, else CPU-offload the
+  remainder. (`decision_need` in plan().)
+
+Verified: llama3.1:8b −4.6%@8k / −1.5%@128k-split, qwen4exp +2.0%,
+multi-model −4/−12%, smollm2 −0.11 GiB abs, CPU offload path ok.
+
+## Conventions / gotchas
+
+- `_num()` in meta_to_arch takes **max of list values** — qwen4exp and
+  gemma4 have per-layer metadata arrays.
+- GGUF BOOL arrays (etype 7) — `recurrent_layers`/`sliding_window_pattern`
+  are bool lists; the parser handles them (was a silent-bail bug).
+- ollama has TWO manifest stores: `manifests/registry.ollama.ai/...`
+  (v1) and `manifests-v2/ollama.com/...` (v2) — `gguf.local_blob_path`
+  checks both.
+- `/api/tags` `size` includes mmproj/tokenizer blobs — for models with a
+  tensor table we use Σ tensor bytes instead (more accurate).
+- Verify hardware etiquette: `qfit verify` queues loads serially and
+  unloads after — but it still owns the GPUs while running; don't run
+  quant_sieve/quant_flow jobs concurrently.
+- Selenium harness: `uv run python tests/shot.py [scenario...]` →
+  `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
+- `node --check qfit/web/*.js` for JS syntax.
