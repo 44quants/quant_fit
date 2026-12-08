@@ -618,7 +618,16 @@ function loadoutCard(l, planned) {
   head.querySelector('.lm-x').addEventListener('click', ev => {
     ev.stopPropagation(); removeFromLoadout(l);
   });
-  head.addEventListener('click', () => { l.open = !l.open; d.classList.toggle('open', l.open); });
+  head.addEventListener('click', () => {
+    l.open = !l.open;
+    d.classList.toggle('open', l.open);
+    if (l.open) {                      // accordion — one card open at a time
+      for (const x of S.loadout) if (x !== l) x.open = false;
+      d.parentElement.querySelectorAll('.lm.open').forEach(el => {
+        if (el !== d) el.classList.remove('open');
+      });
+    }
+  });
   d.appendChild(head);
 
   const body = H('div', 'lm-body');
