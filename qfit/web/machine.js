@@ -293,27 +293,43 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     txt(gg, gpuW - 18, 40, `${usedPct.toFixed(0)}%`, 'mch-cap', 'end')
       .style.fill = usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)';
 
-    // docked model chips — small modules riding the card top-right
+    // docked model chips — scale to fit, wrap to a second row if needed
     const docked = [...new Set(g.segments.map(s => s.model))];
-    let cx = rx;
-    docked.forEach(mn => {
-      const short = mn.split(':')[0].split('/').pop();
-      const avail = gpuW - 16 - cx;
-      if (avail < 46) return;                    // no room — bar segments still show it
-      const cw = Math.min(150, avail, 34 + Math.min(short.length, 18) * 6.4);
-      const chars = Math.max(4, Math.floor((cw - 34) / 6.4));
-      const label = short.slice(0, Math.min(18, chars));
-      const cy = 52;
-      const cg = el('g', { class: 'mchip', 'data-model': mn }, gg);
-      el('rect', { x: cx, y: cy, width: cw, height: 22, rx: 5,
-                   fill: mix(colors[mn] || '#888', '#000000', 0.55),
-                   stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
-      txt(cg, cx + cw / 2, cy + 15, label, 'seg-label', 'middle')
-        .style.fill = '#e8ecf4';
-      cx += cw + 8;
-      cg.addEventListener('mouseenter', () => opts.onModelHover && opts.onModelHover(mn));
-      cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
-    });
+    const shorts = docked.map(mn => mn.split(':')[0].split('/').pop());
+    const chipW = s => Math.min(150, 34 + Math.min(s.length, 18) * 6.4);
+    const maxX = gpuW - 16;
+    let cx = rx, cy = 46, i = 0;
+    while (i < docked.length && cy + 20 <= gpuH - 40) {   // stop above the VRAM bar
+      const room = maxX - cx;
+      let used = 0, j = i;
+      while (j < docked.length && used + (j > i ? 8 : 0) + chipW(shorts[j]) <= room) {
+        used += (j > i ? 8 : 0) + chipW(shorts[j]); j++;
+      }
+      if (j === i) j = i + 1;                    // at least one, shrunk
+      const row = docked.slice(i, j);
+      const need = row.reduce((a, _, k) => a + chipW(shorts[i + k]), 0)
+        + 8 * (row.length - 1);
+      const shrink = Math.min(1, room / need);
+      for (let k = 0; k < row.length; k++) {
+        const mn = row[k], short = shorts[i + k];
+        const cw = Math.max(42, chipW(short) * shrink);
+        if (cx + cw > maxX) break;
+        const chars = Math.max(3, Math.floor((cw - 30) / 6.4));
+        const cg = el('g', { class: 'mchip', 'data-model': mn }, gg);
+        el('rect', { x: cx, y: cy, width: cw, height: 20, rx: 5,
+                     fill: mix(colors[mn] || '#888', '#000000', 0.55),
+                     stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
+        txt(cg, cx + cw / 2, cy + 14, short.slice(0, Math.min(18, chars)),
+            'seg-label', 'middle').style.fill = '#e8ecf4';
+        cg.addEventListener('mouseenter', () => opts.onModelHover && opts.onModelHover(mn));
+        cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
+        cx += cw + 8;
+      }
+      i = j; cx = rx; cy += 23;
+    }
+    if (i < docked.length)
+      txt(gg, maxX - 4, cy + 14, `+${docked.length - i}`, 'mch-cap', 'end')
+        .style.fill = 'var(--dim)';
 
     // VRAM segmented bar along the bottom — full card width
     const bx = 16, by = gpuH - 40, bw = gpuW - 32, bh = 26;

@@ -772,9 +772,6 @@ function sysDigest(v) {
     const l = S.loadout.find(x => x.name === m.name);
     lines.push(`<div class="sd-line warn">⚠ ${esc(m.name.split(':')[0])} not fully on GPU${l && l.offload < 1 ? ` — gpu layers pinned ${Math.round(l.offload * 100)}%` : ' — hit optimize or free VRAM'}</div>`);
   }
-  const tuned = S.loadout.filter(l => l.ctx_auto);
-  if (tuned.length)
-    lines.push(`<div class="sd-line acc">⚡ ctx auto-tuned to fit: ${tuned.map(l => `${esc(l.name.split(':')[0])} ${fmtCtx(l.ctx)}`).join(', ')}</div>`);
   if (ram && ru > rc)
     lines.push(`<div class="sd-line bad">⛔ over RAM by ${(ru - rc).toFixed(1)} GiB</div>`);
   return `<div class="sysd">${rows}${res}${lines.join('')}</div>`;

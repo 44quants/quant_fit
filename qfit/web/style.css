@@ -450,7 +450,8 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .sd-row { display: flex; justify-content: space-between; gap: 8px;
   font-family: var(--mono); padding: 1.5px 0; }
 .sd-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; max-width: 62%; }
+  white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.sd-place { white-space: nowrap; flex-shrink: 0; }
 .sd-place.ok { color: #4ade80; } .sd-place.warn { color: var(--orange); }
 .sd-place.bad { color: #f87171; }
 .sd-res { font-family: var(--mono); color: var(--dim); margin-top: 5px;
