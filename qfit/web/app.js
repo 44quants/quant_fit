@@ -895,16 +895,21 @@ function sysDigest(v) {
 
 // ------------------------------------------------------- LIVE mode
 // Real state only: nvidia-smi usage + ollama ps. Nothing simulated.
+// estimated per-GPU share of a resident model's vram — ollama doesn't
+// report the split, so distribute each model's total by GPU usage weights
+const gpuWeight = i => {
+  const used = (S.hw.gpus || []).map(g => g.used_gb || 0);
+  const tot = used.reduce((a, x) => a + x, 0);
+  return tot > 0 ? (used[i] || 0) / tot : 1 / Math.max(1, used.length);
+};
 function liveSlots() {
   const res = S.ps || [];
-  const totV = res.reduce((a, m) => a + (m.vram_gb || 0), 0);
-  const slots = S.hw.gpus.map(g => {
+  const slots = S.hw.gpus.map((g, i) => {
     const used = g.used_gb || 0;
     const segs = [];
     let attr = 0;
     for (const m of res) {
-      // real totals; per-GPU share proportional to the model's vram_gb
-      const share = totV > 0 ? used * (m.vram_gb || 0) / totV : 0;
+      const share = Math.min((m.vram_gb || 0) * gpuWeight(i), used - attr);
       if (share > 0.01) { segs.push({ model: m.name, part: 'weights', gb: share }); attr += share; }
     }
     return { kind: 'gpu', index: g.index, name: g.name, capacity_gb: g.vram_gb,
@@ -998,7 +1003,7 @@ function renderLive() {
   const ram = liveSlots().find(s => s.kind === 'ram');
   const rows = res.map(m =>
     `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(dispName(m.name))}</span>`
-    + `<span class="sd-ctx">${esc(m.processor || '')}</span>`
+    + `<span class="sd-ctx">${m.context_length ? esc(fmtCtx(m.context_length)) : esc(m.processor || '')}</span>`
     + `<span class="sd-place ok">${fmtSize(m.vram_gb)} vram</span></div>`).join('');
   foot.innerHTML = `
     <div class="verdict ok"><span class="v-dot live"></span><span>LIVE — real ollama state</span></div>
@@ -1207,9 +1212,11 @@ function nodePopContent(sel) {
       out.body += npSegs(segs, cap);
     }
     const res = (S.ps || []);
-    if (res.length)
+    if (res.length) {
       out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
-        + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtSize(m.vram_gb || 0)} vram`, '')).join('');
+        + res.map(m => npRow(esc(dispName(m.name)),
+            `≈${fmtSize((m.vram_gb || 0) * gpuWeight(i))} <span class="dim">· ${fmtSize(m.vram_gb || 0)} vram total</span>`)).join('');
+    }
     out.body += `<div class="np-sec">▸ ollama runtime</div>`
       + npRow('kv cache', esc(env.OLLAMA_KV_CACHE_TYPE || 'f16'))
       + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off')
@@ -1232,7 +1239,7 @@ function nodePopContent(sel) {
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
     if (off.length)
       out.body += `<div class="np-sec">▸ cpu-served</div>`
-        + off.map(m => npRow(esc(m.name.split(':')[0]), esc(m.placement), 'warn')).join('');
+        + off.map(m => npRow(esc(dispName(m.name)), esc(m.placement), 'warn')).join('');
   } else if (sel.kind === 'cpu') {
     out.title = `CPU · ${esc((hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)/g, ''))}`;
     const cp = hw.cpu_pct || 0;
@@ -1245,7 +1252,7 @@ function nodePopContent(sel) {
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
     if (off.length) {
       out.body += `<div class="np-sec">▸ cpu-served</div>`
-        + off.map(m => npRow(esc(m.name.split(':')[0]), esc(m.placement), 'warn')).join('');
+        + off.map(m => npRow(esc(dispName(m.name)), esc(m.placement), 'warn')).join('');
     }
     const ramSegs = (slot('ram')?.segments || []).filter(sg => /host|experts|cpu-map/.test(sg.part));
     if (ramSegs.length) {
@@ -1268,7 +1275,7 @@ function nodePopContent(sel) {
       .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pulling.length)
       out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
-        npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn')).join('');
+        npRow(esc(dispName(n)), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn')).join('');
     const envLbl = {
       OLLAMA_HOST: 'host', OLLAMA_MODELS: 'models dir',
       OLLAMA_KEEP_ALIVE: 'keep_alive', OLLAMA_LOAD_TIMEOUT: 'load timeout',

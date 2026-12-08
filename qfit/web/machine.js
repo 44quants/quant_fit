@@ -167,7 +167,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         `▲ ${names.length} model${names.length > 1 ? 's' : ''} → CPU`, 'mch-cap', 'middle')
       .style.fill = 'var(--yellow)';
     const det = names.map(n =>
-      `${n.split(':')[0].split('/').pop()} ${fmtSize(byModel[n])}`).join(' · ');
+      `${(opts.displayName || (n => n.split(':')[0].split('/').pop()))(n)} ${fmtSize(byModel[n])}`).join(' · ');
     const hov = e => {
       if (!opts.onSegHover) return;
       if (e.type === 'mouseleave') { opts.onSegHover(null); return; }
@@ -286,7 +286,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
       if (h > 13 && s.gb > 0.3) {
         const t = txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
-            `${s.model ? s.model.split(':')[0].split('/').pop().slice(0, 14) : 'system'} ${fmtSize(s.gb)}`,
+            `${s.model ? (opts.displayName || (n => n.split(':')[0].split('/').pop()))(s.model).slice(0, 14) : 'system'} ${fmtSize(s.gb)}`,
             'seg-label', 'middle');
         t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
       }
@@ -407,7 +407,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       if (w > 62 && s.gb > 0.3) {
         const first = s.model && !segs.slice(0, segs.indexOf(s)).some(p => p.model === s.model);
         const lbl = s.model
-          ? (first ? `${s.model.split(':')[0].split('/').pop()} ${fmtSize(s.gb)}`
+          ? (first ? `${(opts.displayName || (n => n.split(':')[0].split('/').pop()))(s.model)} ${fmtSize(s.gb)}`
                    : `${s.part} ${fmtSize(s.gb)}`)
           : `sys ${fmtSize(s.gb)}`;
         const t = txt(segG, bx + bw * acc / total + w / 2, by + bh / 2 + 3, lbl, 'seg-label', 'middle');
