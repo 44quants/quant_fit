@@ -188,15 +188,33 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   clickable(dimmBank, { kind: 'ram' });
   el('rect', { x: dimmX0 - 6, y: dimmY - 22, width: nDim * (dimmW + dimmGap) - dimmGap + 12,
                height: dimmH + 60, fill: 'transparent' }, dimmBank);
+  // each DIMM is a miniature of the SYSTEM RAM column: same stacked
+  // semantics — system gray at the bottom, model segments in palette colors
+  const dimmSegs = ram
+    ? [{ model: '', part: 'system', gb: ram.system_gb }, ...ram.segments]
+    : [{ model: '', part: 'system', gb: ramFull }];
+  const dimmTotal = Math.max(ramCap, 0.01);
   for (let i = 0; i < nDim; i++) {
     const x = dimmX0 + i * (dimmW + dimmGap);
     const dg = el('g', {}, dimmBank);
     el('rect', { x: x - 3, y: dimmY - 4, width: dimmW + 6, height: dimmH + 8, rx: 4, class: 'dev-frame' }, dg);
     el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 2, fill: 'url(#dimm-tex)', stroke: '#2a3347' }, dg);
-    // fill portion — each dimm shows its share of total use
-    const frac = Math.min(1, ramFull / Math.max(1, ramCap));
-    const fh = dimmH * frac;
-    const f = el('rect', { x, y: dimmY + dimmH - fh, width: dimmW, height: fh, fill: 'var(--accent)', opacity: .55, rx: 1 }, dg);
+    const clip = el('clipPath', { id: `clip-dimm${i}` }, defs);
+    el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 2 }, clip);
+    const stack = el('g', { 'clip-path': `url(#clip-dimm${i})` }, dg);
+    let acc = 0;
+    for (const s of dimmSegs) {
+      const h = dimmH * s.gb / dimmTotal;
+      if (h < 0.8) { acc += s.gb; continue; }
+      const y = dimmY + dimmH - dimmH * (acc + s.gb) / dimmTotal;
+      const fill = s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part);
+      const r = el('rect', { x, y, width: dimmW, height: h, fill,
+                             'data-model': s.model || '', opacity: .85 }, stack);
+      r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
+      r.addEventListener('mousemove', e => segHover(e, s, 'RAM'));
+      r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
+      acc += s.gb;
+    }
     // contact pins at bottom
     el('rect', { x, y: dimmY + dimmH - 6, width: dimmW, height: 6, fill: '#c9a86a', opacity: .5 }, dg);
     dg.setAttribute('class', 'dimm');
