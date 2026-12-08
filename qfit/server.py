@@ -46,8 +46,8 @@ class ModelSpec(BaseModel):
     offload: float = 1.0
     parallel: int = 1
     iid: int | None = None          # loadout instance id (dup models allowed)
-    # for registry models: tag + known size/arch override
     size_gb: float | None = None
+    size_gib: float | None = None
 
 
 class PlanBody(BaseModel):
@@ -127,8 +127,8 @@ class State:
                 return m
         return None
 
-    def arch(self, name: str, tag_size_gb: float = 0.0,
-             force: bool = False) -> dict:
+    def arch(self, name: str, tag_size_gib: float = 0.0,
+             download_gb: float = 0.0, force: bool = False) -> dict:
         """Resolve arch info for a model — local via /api/show, remote via
         ranged GGUF fetch (cached on disk)."""
         now = time.time()
@@ -143,9 +143,10 @@ class State:
             a["downloaded"] = True
         else:
             base, tag = base_tag(name)
-            a = resolve.remote_arch(base, tag, tag_size_gb)
+            a = resolve.remote_arch(base, tag, tag_size_gib)
             a["downloaded"] = False
-            a["download_gb"] = a.get("weights_gb") or tag_size_gb
+            a["download_gb"] = download_gb or (
+                (a.get("weights_gb") or tag_size_gib) * 1.073741824)
         self._arch_cache[name] = (now, a)
         return a
 
@@ -157,7 +158,8 @@ class State:
         for s in specs:
             if not model_name_ok(s.name):
                 raise ValueError(f"invalid model name: {s.name!r}")
-            a = self.arch(s.name, s.size_gb or 0.0)
+            a = self.arch(s.name, s.size_gib or 0.0,
+                          download_gb=s.size_gb or 0.0)
             spec = s.model_dump()
             if ctx_cap and spec.get("ctx") and spec["ctx"] > ctx_cap:
                 spec["ctx"] = ctx_cap
@@ -417,18 +419,20 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 frac = vram / size
                 proc = "GPU" if frac >= 0.999 else "CPU" if frac <= 0.001 else \
                     f"{round(frac*100)}% GPU"
-            return {"name": p.get("name"), "size_gb": round(size/1e9, 2),
-                    "vram_gb": round(vram/1e9, 2),
+            return {"name": p.get("name"), "size_gb": round(size/1024**3, 2),
+                    "vram_gb": round(vram/1024**3, 2),
                     "context_length": p.get("context_length"),
                     "processor": proc, "expires_at": p.get("expires_at")}
         return {"models": rows, "ps": [_ps_row(p) for p in ps]}
 
     @app.get("/api/models/{name:path}/arch")
-    def model_arch(name: str, size_gb: float = 0.0):
+    def model_arch(name: str, size_gb: float = 0.0,
+                   size_gib: float = 0.0):
         if not model_name_ok(name):
             return JSONResponse({"error": "invalid name"}, 400)
         try:
-            return state.arch(name, size_gb)
+            return state.arch(name, size_gib or size_gb / 1.073741824,
+                              download_gb=size_gb)
         except httpx.HTTPStatusError as e:
             return JSONResponse({"error": f"registry HTTP {e.response.status_code}"}, 502)
         except Exception as e:

@@ -88,6 +88,7 @@ def tags(name: str) -> list[dict]:
             "digest": meta.group(1) if meta else "",
             "size": size,
             "size_gb": round(_human_to_gb(size), 2) if size else 0.0,
+            "size_gib": round(_human_to_gb(size) / 1.073741824, 2) if size else 0.0,
             "ctx": (meta.group(3) or "").strip() if meta else "",
         }
 

@@ -1,6 +1,6 @@
 // QuantFit UI — model palette → machine → loadout → verify.
 // Dependency-free. Views: #/ (fit), #/verify.
-import { drawMachine, partFill, mix, fmtGB, fmtSize } from '/machine.js?v=72b43e9';
+import { drawMachine, partFill, fmtSize, fmtSizeDec } from '/machine.js?v=72b43e9';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
@@ -146,21 +146,21 @@ function modelCard(m, aliases = []) {
   c.innerHTML = `
     <div class="mname">${esc(m.name)}</div>
     <div class="mmeta">
-      <span class="chip acc">${m.size_gb} GB</span>
+      <span class="chip acc">${fmtSizeDec(m.size_gb)}</span>
       ${m.quant ? `<span class="chip">${m.quant}</span>` : ''}
       ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
       ${m.loaded ? '<span class="chip warn">resident</span>' : ''}
       ${nInLoad > 1 ? `<span class="chip acc">×${nInLoad}</span>` : ''}
     </div>`;
-  const bits = [m.name, fmtSize(m.size_gb)];
+  const bits = [m.name, fmtSizeDec(m.size_gb)];
   if (m.quant) bits.push(m.quant);
   if (m.param_size) bits.push(m.param_size);
   if (aliases.length) bits.push('same weights as ' + aliases.join(', '));
   if (m.loaded) bits.push('resident in ollama');
   if (nInLoad) bits.push(`${nInLoad} instance${nInLoad > 1 ? 's' : ''} in loadout — click adds another`);
   c.setAttribute('data-tip', bits.join(' · ') + ' — click or drag onto the machine');
-  attachDrag(c, { name: m.name });
-  c.addEventListener('click', () => { if (!c._dragged) addToLoadout({ name: m.name }); });
+  attachDrag(c, { name: m.name, size_gb: m.size_gb, size_gib: m.size_gib });
+  c.addEventListener('click', () => { if (!c._dragged) addToLoadout({ name: m.name, size_gb: m.size_gb, size_gib: m.size_gib }); });
   return c;
 }
 
@@ -172,8 +172,10 @@ function tagRow(base, t) {
     ${t.ctx ? `<span class="chip mini">${esc(t.ctx.replace(' context window',''))}</span>` : ''}
     <span class="tsize">${esc(t.size || '')}</span>`;
   r.setAttribute('data-tip', `${full}${t.size ? ' · ' + t.size : ''} — click or drag to add`);
-  attachDrag(r, { name: full, size_gb: t.size_gb });
-  r.addEventListener('click', () => { if (!r._dragged) addToLoadout({ name: full, size_gb: t.size_gb }); });
+  attachDrag(r, { name: full, size_gb: t.size_gb, size_gib: t.size_gib });
+  r.addEventListener('click', () => {
+    if (!r._dragged) addToLoadout({ name: full, size_gb: t.size_gb, size_gib: t.size_gib });
+  });
   return r;
 }
 
@@ -224,6 +226,26 @@ function renderPalette() {
   const refocus = oldInp && document.activeElement === oldInp
     ? oldInp.selectionStart : null;
   body.innerHTML = '';
+  if (S.live) {
+    body.appendChild(H('div', 'pal-hint',
+      'live — resident models only · read-only'));
+    const res = [...(S.ps || [])].sort((a, b) => a.name.localeCompare(b.name));
+    if (!res.length) body.appendChild(H('div', 'pal-hint', 'ollama has no models loaded'));
+    for (const m of res) {
+      const c = H('div', 'mcard live');
+      c.innerHTML = `
+        <div class="mname">${esc(m.name)}</div>
+        <div class="mmeta">
+          <span class="chip ok">live</span>
+          <span class="chip acc">${fmtSize(m.vram_gb || 0)} vram</span>
+          ${m.processor ? `<span class="chip">${esc(m.processor)}</span>` : ''}
+          ${m.context_length ? `<span class="chip mini">ctx ${m.context_length.toLocaleString()}</span>` : ''}
+        </div>`;
+      c.setAttribute('data-tip', `${m.name} is resident in ollama — live view is read-only`);
+      body.appendChild(c);
+    }
+    return;
+  }
   if (S.tab === 'installed') {
     body.appendChild(H('div', 'pal-hint', 'drag a model onto the machine — or click to add'));
     const pullAny = Object.entries(S.pulls).filter(([k, v]) => !['done', 'error', 'stale'].includes(v.status));
@@ -234,7 +256,7 @@ function renderPalette() {
           <div class="pp-top"><span>↓ ${esc(n)}</span>
             <span class="pp-stat">${esc(pullStatus(s))}${s.pct != null ? ` · ${s.pct}%` : ''}</span></div>
           <div class="vbar"><i style="width:${s.pct || 0}%"></i></div>
-          ${s.total_gb > 0 ? `<div class="pp-gb">${s.done_gb} / ${s.total_gb} GiB</div>` : ''}
+          ${s.total_gb > 0 ? `<div class="pp-gb">${fmtSizeDec(s.done_gb)} / ${fmtSizeDec(s.total_gb)}</div>` : ''}
         </div>`).join('');
       body.appendChild(pb);
     }
@@ -532,6 +554,7 @@ function addToLoadout(spec) {
     offload: spec.offload ?? 1.0,
     parallel: spec.parallel || 1,
     size_gb: spec.size_gb || 0,
+    size_gib: spec.size_gib || 0,
     downloaded: isLocal || spec.downloaded === true,
   };
   S.loadout.push(l);
@@ -747,12 +770,12 @@ function loadoutCard(l, planned) {
     if (pg && pg.status !== 'done' && pg.status !== 'error') {
       const w = H('div', 'lm-pending');
       w.innerHTML = `↓ ${esc(pullStatus(pg))}${pg.pct != null ? ` · ${pg.pct}%` : ''}`
-        + `${pg.total_gb > 0 ? ` · ${fmtSize(pg.done_gb)} / ${fmtSize(pg.total_gb)}` : ''}`
+        + `${pg.total_gb > 0 ? ` · ${fmtSizeDec(pg.done_gb)} / ${fmtSizeDec(pg.total_gb)}` : ''}`
         + `<div class="vbar"><i style="width:${pg.pct || 0}%"></i></div>`;
       body.appendChild(w);
     } else {
       body.appendChild(H('div', 'lm-pending', '↓ ' + esc(
-        `not downloaded — will pull ≈${fmtSize(planned?.download_gb || l.size_gb || 0)} on test`)));
+        `not downloaded — will pull ≈${fmtSizeDec(planned?.download_gb || l.size_gb || 0)} on test`)));
     }
   }
   d.appendChild(body);
@@ -862,18 +885,20 @@ const curSlots = () => S.live ? liveSlots() : (S.plan?.slots || []);
 const liveSpecs = (exclude) => (S.ps || [])
   .filter(m => !exclude || !exclude(m))
   .map(m => ({ iid: ++S.iid, name: m.name, ctx: 0, kv_type: S.serverKv,
-    offload: 1.0, parallel: 1, size_gb: m.size_gb || 0, downloaded: true }));
+    offload: 1.0, parallel: 1, size_gb: 0, size_gib: m.size_gb || 0,
+    downloaded: true }));
 function enterLive() {
   S.live = true;
   $('#btn-live')?.classList.add('on');
+  renderPalette();
   (async () => {
     await Promise.all([loadHw(), loadModels()]).catch(() => {});
-    renderMachine(); renderLoadout();
+    renderMachine(); renderLoadout(); renderPalette();
   })();
   clearInterval(S.liveTimer);
   S.liveTimer = setInterval(async () => {
     await loadModels().catch(() => {});
-    renderMachine(); renderLoadout();
+    renderMachine(); renderLoadout(); renderPalette();
   }, 4000);
 }
 function exitLive(specs) {
@@ -882,7 +907,7 @@ function exitLive(specs) {
   $('#btn-live')?.classList.remove('on');
   clearInterval(S.liveTimer); S.liveTimer = 0;
   if (specs) { S.loadout = specs; for (const l of specs) colorFor(l.name); }
-  renderLoadout(); renderMachine(); schedulePlan();
+  renderPalette(); renderLoadout(); renderMachine(); schedulePlan();
 }
 function renderLive() {
   const body = $('#loadout-body'), foot = $('#loadout-foot');
@@ -980,9 +1005,9 @@ function renderLoadout() {
       ${sysDigest(v)}
       <div class="foot-acts">
         <button class="primary ${armed ? 'arm' : ''}" id="btn-verify" ${S.loadout.length && !S.verifying ? '' : 'disabled'}
-          ${pendingDl && !armed ? `data-tip="will download ≈${fmtSize(pendingDl)} before testing"` : ''}
-          >${armed ? `↓ pull ≈${fmtSize(pendingDl)} first — sure?`
-            : `⚡ test on hardware${pendingDl ? ` · ↓${fmtSize(pendingDl)}` : ''}`}</button>
+          ${pendingDl && !armed ? `data-tip="will download ≈${fmtSizeDec(pendingDl)} before testing"` : ''}
+          >${armed ? `↓ pull ≈${fmtSizeDec(pendingDl)} first — sure?`
+            : `⚡ test on hardware${pendingDl ? ` · ↓${fmtSizeDec(pendingDl)}` : ''}`}</button>
         <button id="btn-optimize" data-tip="auto-tune contexts so the whole loadout lands on the fastest place (GPU)" ${S.loadout.length ? '' : 'disabled'}>optimize</button>
         <button id="btn-clear" ${S.loadout.length ? '' : 'disabled'}>clear</button>
       </div>
@@ -1125,7 +1150,7 @@ function nodePopContent(sel) {
     const res = (S.ps || []);
     if (res.length)
       out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
-        + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtSize((m.size_vram || 0) / 1e9)} vram`, '')).join('');
+        + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtSize(m.vram_gb || 0)} vram`, '')).join('');
     out.body += `<div class="np-sec">▸ ollama runtime</div>`
       + npRow('kv cache', esc(env.OLLAMA_KV_CACHE_TYPE || 'f16'))
       + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off')
@@ -1175,14 +1200,14 @@ function nodePopContent(sel) {
       + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok');
     const inst = [...(S.models || [])].sort((a, b) => b.size_gb - a.size_gb).slice(0, 10);
     if (inst.length) {
-      out.body += `<div class="np-sec">▸ installed — ${inst.length}${(S.models || []).length > 10 ? ` of ${S.models.length}` : ''} models · Σ ${fmtSize(S.models.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
-      for (const m of inst) out.body += npRow(esc(m.name.split(':')[0]), fmtSize(m.size_gb));
+      out.body += `<div class="np-sec">▸ installed — ${inst.length}${(S.models || []).length > 10 ? ` of ${S.models.length}` : ''} models · Σ ${fmtSizeDec(S.models.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
+      for (const m of inst) out.body += npRow(esc(m.name.split(':')[0]), fmtSizeDec(m.size_gb));
     }
     const pulling = Object.entries(S.pulls || {})
       .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pulling.length)
       out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
-        npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSize(v.done_gb)} / ${fmtSize(v.total_gb)}` : ''}`, 'warn')).join('');
+        npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn')).join('');
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
@@ -1352,7 +1377,7 @@ function vrMeter(label, pred, act, err, tip, errCls) {
 function vrModel(r) {
   const a = r.actual || {}, p = r.predicted || {};
   const gpuD = Object.entries(a.gpu_delta || {})
-    .map(([i, g]) => `gpu${i} +${g}`).join(' · ');
+    .map(([i, g]) => `gpu${i} +${fmtSize(g)}`).join(' · ');
   const note = [r.note, r.error].filter(Boolean).join(' — ');
   // a lazy-mmap RAM gap is expected semantics, not a bad prediction
   const ramCls = note.includes('lazily') ? 'dim' : undefined;
@@ -1394,7 +1419,7 @@ function renderVLive(vl, s) {
   for (const e of S.verifyLog) {
     if (!e.model) continue;
     if (e.ev === 'pull') st[e.model] = { ph: 'pull', pct: e.data?.pct, msg: e.msg,
-      gb: e.data?.done_gb != null ? `${e.data.done_gb}/${e.data.total_gb} GiB` : null };
+      gb: e.data?.done_gb != null ? `${fmtSizeDec(e.data.done_gb)} / ${fmtSizeDec(e.data.total_gb)}` : null };
     else if (e.ev === 'load' && /unload/i.test(e.msg || '')) st[e.model] = st[e.model] || { ph: 'done' };
     else if (e.ev === 'load') st[e.model] = { ph: 'load', msg: e.msg };
     else if (e.ev === 'measure') st[e.model] = { ph: 'done', msg: e.msg };
@@ -1443,12 +1468,6 @@ function viewFit(root) {
         <div class="stage-scroll">
           <div class="machine" id="machine-box">
             <svg id="machine-svg"></svg>
-            <div class="shade-legend">
-              <span><span class="sw" style="background:#5eead4"></span>weights</span>
-              <span><span class="sw" style="background:${mix('#5eead4','#ffffff',0.3)}"></span>kv cache</span>
-              <span><span class="sw" style="background:${mix('#5eead4','#000000',0.42)}"></span>compute</span>
-              <span><span class="sw" style="background:#39414f"></span>system</span>
-            </div>
           </div>
         </div>
       </div>
@@ -1542,8 +1561,10 @@ async function loadLoadouts() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  $('#btn-live')?.addEventListener('click', () => {
-    if (S.live) exitLive(); else enterLive();
+  const liveToggle = () => S.live ? exitLive() : enterLive();
+  $('#btn-live')?.addEventListener('click', liveToggle);
+  $('#btn-live')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); liveToggle(); }
   });
   boot().catch(e => {
     $('#app').innerHTML = `<div class="loading">failed to start: ${esc(e.message)}</div>`;

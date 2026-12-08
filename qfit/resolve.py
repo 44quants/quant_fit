@@ -61,15 +61,15 @@ def local_arch(name: str, ollama: OllamaClient,
     return a
 
 
-def remote_arch(name: str, tag: str, size_gb: float = 0.0,
+def remote_arch(name: str, tag: str, size_gib: float = 0.0,
                 use_cache: bool = True) -> dict[str, Any]:
     """Fetch the GGUF header for a registry tag (cached on disk)."""
     cp = _cache_path(name, tag)
     if use_cache and cp.exists():
         try:
             d = json.loads(cp.read_text())
-            if size_gb:
-                d["weights_gb"] = size_gb
+            if size_gib:
+                d["weights_gb"] = size_gib
             return d
         except (json.JSONDecodeError, OSError):
             pass
@@ -77,9 +77,9 @@ def remote_arch(name: str, tag: str, size_gb: float = 0.0,
     blob_gb = (info.get("size") or 0) / gguf.GiB
     extra_gb = (info.get("extra_bytes") or 0) / gguf.GiB
     meta, _ = gguf.fetch_remote_meta(name, tag)
-    a = gguf.meta_to_arch(meta, size_gb or blob_gb, registry_name(name),
+    a = gguf.meta_to_arch(meta, size_gib or blob_gb, registry_name(name),
                           extra_gb=extra_gb)
-    a["weights_gb"] = size_gb or blob_gb
+    a["weights_gb"] = size_gib or blob_gb
     try:
         cp.parent.mkdir(parents=True, exist_ok=True)
         cp.write_text(json.dumps(a))

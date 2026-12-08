@@ -49,9 +49,14 @@ export function fmtGB(x) {
   if (x >= 1) return x.toFixed(1);
   return (x * 1024).toFixed(0) + 'M';
 }
-export function fmtSize(gb) {   // unit-aware: "13.1 GiB" / "389 MiB"
+export function fmtSize(gb) {
   if (gb == null) return '?';
   return gb >= 1 ? fmtGB(gb) + ' GiB' : Math.round(gb * 1024) + ' MiB';
+}
+export function fmtSizeDec(gb) {
+  if (gb == null) return '?';
+  return gb >= 1 ? (gb >= 10 ? gb.toFixed(1) : gb.toFixed(2).replace(/0$/, '')) + ' GB'
+                 : Math.round(gb * 1000) + ' MB';
 }
 
 // ---------------------------------------------------------------- machine
@@ -173,6 +178,8 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const nDim = 4;
   const dimmBank = el('g', {}, board);
   clickable(dimmBank, { kind: 'ram' });
+  el('rect', { x: dimmX0 - 6, y: dimmY - 22, width: nDim * (dimmW + dimmGap) - dimmGap + 12,
+               height: dimmH + 60, fill: 'transparent' }, dimmBank);
   for (let i = 0; i < nDim; i++) {
     const x = dimmX0 + i * (dimmW + dimmGap);
     const dg = el('g', {}, dimmBank);
@@ -215,7 +222,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const p0 = pulling[pullNames[0]];
     txt(disk, 52, diskH + 18,
         `↓ pulling ${pullNames[0]} ${p0.pct ?? ''}%` +
-        (p0.total_gb > 0 ? ` · ${fmtSize(p0.done_gb)} / ${fmtSize(p0.total_gb)}` : ''),
+        (p0.total_gb > 0 ? ` · ${fmtSizeDec(p0.done_gb)} / ${fmtSizeDec(p0.total_gb)}` : ''),
         'mch-cap').style.fill = 'var(--orange)';
   }
 
