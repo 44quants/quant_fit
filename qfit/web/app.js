@@ -1,6 +1,6 @@
 // QuantFit UI — model palette → machine → loadout → verify.
 // Dependency-free. Views: #/ (fit), #/verify, #/about.
-import { drawMachine, partFill, mix, fmtGB } from '/machine.js';
+import { drawMachine, partFill, mix, fmtGB } from '/machine.js?v=72b43e9';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
@@ -25,11 +25,22 @@ async function api(path, opts = {}) {
     opts.body = JSON.stringify(opts.body);
     opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   }
-  const r = await fetch(path, opts);
-  if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.detail || d.error || `HTTP ${r.status}`);
-  return d;
+  // a hung connection must surface as an error, not an eternal spinner
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), opts.timeout || 15000);
+  try {
+    const r = await fetch(path, { ...opts, signal: ctl.signal });
+    if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || d.error || `HTTP ${r.status}`);
+    return d;
+  } catch (e) {
+    if (e.name === 'AbortError')
+      throw new Error('server not responding — is `qfit serve` running? (close duplicate tabs)');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function colorFor(name) {
