@@ -312,7 +312,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   padding: 2px 0; line-height: 1.45; }
 .lm-note.warn { color: var(--yellow); }
 
-.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 10px; align-items: start; }
+.vgrid { position: relative; }
 .vcard { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r);
   padding: 12px 14px; transition: border-color .15s; }
 .vcard:hover { border-color: var(--line2); }
@@ -321,7 +321,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   color: var(--fg); background: rgba(94,234,212,.08); border: 1px solid rgba(94,234,212,.22);
   border-radius: 6px; padding: 3px 9px; }
 .vcard .v-sub { font-size: 10.5px; margin-top: 7px; cursor: pointer; }
-.vcard .v-detail { display: none; margin-top: 10px; overflow-x: auto; }
+.vcard .v-detail { display: none; margin-top: 10px; overflow: hidden; }
 .vcard.open .v-detail { display: block; }
 .vcard table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
 .vcard th { text-align: left; font-weight: 500; color: var(--dim); font-size: 10px;
@@ -337,7 +337,6 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vblank .dim { font-size: 11.5px; }
 
 /* ---------- verify: plan-vs-real meters ---------- */
-.vgrid { align-items: start; }
 .vr-model { padding: 10px 0 6px; }
 .vr-model + .vr-model { border-top: 1px solid var(--line); }
 .vr-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -375,3 +374,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   50% { box-shadow: 0 0 0 5px rgba(248,113,113,0); } }
 .toast.warn { border-color: rgba(251,191,36,.5); color: #fbbf24; }
 .ctx-auto { color: var(--accent); cursor: default; }
+
+/* masonry tiles — JS positions each card into the shortest column */
+.vgrid .vcard { position: absolute; }
+.vgrid.masoned .vcard { transition: top .28s ease, left .28s ease; }

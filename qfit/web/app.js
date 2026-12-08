@@ -85,6 +85,11 @@ document.addEventListener('mouseout', e => {
   if (e.target.closest?.('[data-tip]')) _mkTip().classList.add('hidden');
 });
 document.addEventListener('scroll', () => _mkTip().classList.add('hidden'), true);
+let _vgridRz = null;
+window.addEventListener('resize', () => {
+  clearTimeout(_vgridRz);
+  _vgridRz = setTimeout(() => layoutVGrid($('#vlist')), 150);
+});
 
 function toast(msg, warn = false) {
   const t = H('div', 'toast' + (warn ? ' warn' : ''), esc(msg));
@@ -826,7 +831,7 @@ async function renderVerifyView(root) {
     const setSub = () => sub.innerHTML =
       `${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · #${v.id} · click to ${card.classList.contains('open') ? 'collapse' : 'expand'}`;
     setSub();
-    const toggle = () => { card.classList.toggle('open'); setSub(); };
+    const toggle = () => { card.classList.toggle('open'); setSub(); layoutVGrid(box); };
     card.querySelector('.v-head').addEventListener('click', toggle);
     sub.addEventListener('click', toggle);
     const del = card.querySelector('.v-del');
@@ -842,6 +847,7 @@ async function renderVerifyView(root) {
       }
       await api(`/api/verifications/${v.id}`, { method: 'DELETE' });
       card.remove();
+      layoutVGrid(box);
       if (!box.children.length) renderVerifyView(root);
     });
     det.innerHTML = models.map(vrModel).join('');
@@ -852,7 +858,33 @@ async function renderVerifyView(root) {
       <img src="/logo.svg" alt="">
       <div class="blank-title">no verifications yet</div>
       <div class="dim">build a loadout and hit ⚡ test on hardware</div></div>`;
+  else layoutVGrid(box);
   pollVerifyStatus();
+}
+
+// masonry: pack each card into the currently-shortest column so an
+// expanded tile's siblings flow up into the freed space (grid rows
+// can't do this — they stretch to the row's tallest card).
+function layoutVGrid(box) {
+  if (!box || !box.isConnected) return;
+  const cards = [...box.children];
+  if (!cards.length) { box.style.height = ''; return; }
+  const gap = 10, minW = 440;
+  const w = box.clientWidth;
+  const cols = Math.max(1, Math.floor((w + gap) / (minW + gap)));
+  const colW = (w - (cols - 1) * gap) / cols;
+  const ys = new Array(cols).fill(0);
+  for (const c of cards) {
+    const i = ys.indexOf(Math.min(...ys));
+    c.style.width = colW + 'px';
+    c.style.left = i * (colW + gap) + 'px';
+    c.style.top = ys[i] + 'px';
+    ys[i] += c.offsetHeight + gap;
+  }
+  box.style.height = Math.max(...ys) - gap + 'px';
+  // transitions kick in only after the first layout — the initial
+  // placement shouldn't cascade-animate from 0,0
+  requestAnimationFrame(() => box.classList.add('masoned'));
 }
 
 // predicted (dashed outline) vs actual (solid fill) — over-prediction
