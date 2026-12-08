@@ -778,7 +778,7 @@ function sysDigest(v) {
     const ctx = `<span class="sd-ctx" data-tip="context ${m.ctx.toLocaleString()}${capped ? ' — capped to fit (native ' + fmtCtx(m.ctx_native || m.ctx) + ')' : ''}">`
       + `${fmtCtx(m.ctx)}${capped ? '<span class="ctx-auto">⚡</span>' : ''}</span>`;
     const dup = (m.count || 1) > 1 ? ` <span class="ctx-auto">×${m.count}</span>` : '';
-    return `<div class="sd-row"><span class="sd-name" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}${dup}</span>`
+    return `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}${dup}</span>`
       + ctx
       + `<span class="sd-place ${cls}">${esc(m.placement || '?')}</span></div>`;
   }).join('');
@@ -984,10 +984,13 @@ const abar = (f, w = 20) => {
 };
 const npRow = (k, v, cls = '') =>
   `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
-const npSeg = (name, part, gb, cap) =>
-  `<div class="np-seg"><span class="nm" style="color:${colorFor(name) || 'var(--dim)'}">${esc(name ? name.split(':')[0].split('/').pop() : part)}</span>`
-  + `<span class="pt">${esc(part)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
-  + `<span class="gb">${fmtGB(gb)}</span></div>`;
+const npSeg = (name, part, gb, cap) => {
+  const label = name ? name.split(':')[0].split('/').pop() : part;
+  const pt = name && part !== 'host' ? part : '';
+  return `<div class="np-seg"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
+    + `<span class="pt">${esc(pt)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
+    + `<span class="gb">${fmtGB(gb)}</span></div>`;
+};
 
 function nodePopContent(sel) {
   const hw = S.hw, env = hw.ollama_env || {};

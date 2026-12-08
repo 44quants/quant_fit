@@ -501,6 +501,6 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .npop .bad { color: #f87171; } .npop .dim { color: var(--dim); }
 .np-seg { display: flex; align-items: baseline; gap: 7px; padding: 1px 0; }
 .np-seg .nm { flex: none; min-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
-.np-seg .pt { color: var(--dim); flex: none; width: 52px; }
+.np-seg .pt { color: var(--dim); flex: 1; }
 .np-seg .nb, .np-row .nb { color: var(--accent); letter-spacing: -1px; flex: none; }
-.np-seg .gb { margin-left: auto; color: var(--fg); }
+.np-seg .gb { color: var(--fg); flex: none; }
