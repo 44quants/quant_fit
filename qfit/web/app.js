@@ -964,16 +964,6 @@ function renderMachine() {
     renderNodePop();
   };
   drawMachine($('#machine-svg'), S.hw, slots, S.colors, drawOpts);
-  // legend
-  const leg = $('#machine-legend');
-  if (leg) {
-    leg.innerHTML = S.loadout.map(l =>
-      `<span class="li" data-m="${esc(l.name)}"><span class="dot" style="background:${colorFor(l.name)}"></span>${esc(l.name)}</span>`).join('');
-    leg.querySelectorAll('.li').forEach(el => {
-      el.addEventListener('mouseenter', () => highlightModel(el.dataset.m));
-      el.addEventListener('mouseleave', () => highlightModel(null));
-    });
-  }
   renderNodePop();
 }
 
@@ -1335,7 +1325,6 @@ function viewFit(root) {
         <div class="stage-scroll">
           <div class="machine" id="machine-box">
             <svg id="machine-svg"></svg>
-            <div class="mlegend" id="machine-legend"></div>
             <div class="shade-legend">
               <span><span class="sw" style="background:#5eead4"></span>weights</span>
               <span><span class="sw" style="background:${mix('#5eead4','#ffffff',0.3)}"></span>kv cache</span>
