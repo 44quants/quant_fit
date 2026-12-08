@@ -792,6 +792,14 @@ function parseCtx(s) {
 
 // colorful digest of the whole-machine state — placement, resources,
 // whether this exact config was verified on hardware, what to do next
+const dispName = mn => {
+  const base = mn.split(':')[0].split('/').pop();
+  const clash = S.loadout.some(l => l.name !== mn && l.name.split(':')[0].split('/').pop() === base)
+    || (S.ps || []).some(m => m.name !== mn && m.name.split(':')[0].split('/').pop() === base);
+  const tag = mn.includes(':') ? mn.split(':')[1] : '';
+  return clash && tag ? `${base}:${tag}` : base;
+};
+
 function sysDigest(v) {
   if (!S.loadout.length) return '';
   const rows = (v?.models || []).map(m => {
@@ -802,7 +810,7 @@ function sysDigest(v) {
     const ctx = `<span class="sd-ctx" data-tip="context ${m.ctx.toLocaleString()}${capped ? ' — capped to fit (native ' + fmtCtx(m.ctx_native || m.ctx) + ')' : ''}">`
       + `${fmtCtx(m.ctx)}${capped ? '<span class="ctx-auto">⚡</span>' : ''}</span>`;
     const dup = (m.count || 1) > 1 ? ` <span class="ctx-auto">×${m.count}</span>` : '';
-    return `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}${dup}</span>`
+    return `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}" data-tip="${esc(m.name)}">${esc(dispName(m.name))}${dup}</span>`
       + ctx
       + `<span class="sd-place ${cls}">${esc(m.placement || '?')}</span></div>`;
   }).join('');
@@ -834,13 +842,13 @@ function sysDigest(v) {
   for (const m of offGpu) {
     const l = S.loadout.find(x => (m.iids || []).length
       ? (m.iids || []).includes(x.iid) : x.name === m.name);
-    (l && l.offload < 1 ? pinnedN : needN).push(m.name.split(':')[0]);
+    (l && l.offload < 1 ? pinnedN : needN).push(dispName(m.name));
   }
   if (offGpu.length <= 3) {
     for (const m of offGpu) {
       const l = S.loadout.find(x => (m.iids || []).length
         ? (m.iids || []).includes(x.iid) : x.name === m.name);
-      lines.push(`<div class="sd-line warn">⚠ ${esc(m.name.split(':')[0])} not fully on GPU${l && l.offload < 1 ? ` — gpu layers pinned ${Math.round(l.offload * 100)}%` : ' — hit optimize or free VRAM'}</div>`);
+      lines.push(`<div class="sd-line warn">⚠ ${esc(dispName(m.name))} not fully on GPU${l && l.offload < 1 ? ` — gpu layers pinned ${Math.round(l.offload * 100)}%` : ' — hit optimize or free VRAM'}</div>`);
     }
   } else {
     if (needN.length)
@@ -957,7 +965,7 @@ function renderLive() {
   const vc = gs.reduce((a, s) => a + s.capacity_gb, 0);
   const ram = liveSlots().find(s => s.kind === 'ram');
   const rows = res.map(m =>
-    `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(m.name.split(':')[0])}</span>`
+    `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(dispName(m.name))}</span>`
     + `<span class="sd-ctx">${esc(m.processor || '')}</span>`
     + `<span class="sd-place ok">${fmtSize(m.vram_gb)} vram</span></div>`).join('');
   foot.innerHTML = `
@@ -1112,6 +1120,7 @@ function renderMachine() {
       && S.nodePop.index === sel.index) ? null : sel;
     renderNodePop();
   };
+  drawOpts.displayName = dispName;
   drawMachine($('#machine-svg'), S.hw, slots, S.colors, drawOpts);
   renderNodePop();
 }
@@ -1124,7 +1133,7 @@ const abar = (f, w = 20) => {
 const npRow = (k, v, cls = '') =>
   `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
 const npSeg = (name, part, gb, cap) => {
-  const label = name ? name.split(':')[0].split('/').pop() : part;
+  const label = name ? dispName(name) : part;
   const pt = name && part !== 'host' ? part : '';
   return `<div class="np-seg"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
     + `<span class="pt">${esc(pt)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`

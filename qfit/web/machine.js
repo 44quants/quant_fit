@@ -345,11 +345,11 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
 
     // docked model chips — scale to fit, wrap to a second row if needed
     const docked = [...new Set(g.segments.map(s => s.model))];
-    const shorts = docked.map(mn => mn.split(':')[0].split('/').pop());
+    const shorts = docked.map(mn => (opts.displayName || (n => n.split(':')[0].split('/').pop()))(mn));
     const chipW = s => Math.min(150, 34 + Math.min(s.length, 18) * 6.4);
     const maxX = gpuW - 16;
-    let cx = rx, cy = 46, i = 0;
-    while (i < docked.length && cy + 20 <= gpuH - 40) {   // stop above the VRAM bar
+    let cx = rx, cy = 44, i = 0;
+    while (i < docked.length && cy + 20 <= gpuH - 46) {   // stop above the VRAM caption
       const room = maxX - cx;
       let used = 0, j = i;
       while (j < docked.length && used + (j > i ? 8 : 0) + chipW(shorts[j]) <= room) {
@@ -375,7 +375,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
         cx += cw + 8;
       }
-      i = j; cx = rx; cy += 23;
+      i = j; cx = rx; cy += 22;
     }
     if (i < docked.length)
       txt(gg, maxX - 4, cy + 14, `+${docked.length - i}`, 'mch-cap', 'end')
