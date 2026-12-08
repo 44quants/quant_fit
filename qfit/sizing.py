@@ -154,23 +154,45 @@ def _place_full(m: ModelReq, slot: Slot) -> None:
     _add(slot, m.name, "compute", device_compute_gb(m) + ROTATION_MIB / 1024)
 
 
-def _place_spread(m: ModelReq, gslots: list[Slot], frac: float) -> None:
-    """Spread `frac` of the model's layers over gslots ∝ free space."""
-    free_total = sum(s.free_gb for s in gslots)
+def _spread_usable(m: ModelReq, gslots: list[Slot]) -> tuple[list[Slot], float]:
+    """Slots that can hold this model's compute copy + scheduler margin,
+    and their summed allocatable free space (net of the aux reservation —
+    the mmproj/draft blob rides the roomiest GPU whole)."""
+    c = device_compute_gb(m) + ROTATION_MIB / 1024
+    usable = [s for s in gslots
+              if s.free_gb - c - SCHED_MIN_HEADROOM_GIB > 0.05]
+    room = {s.index: s.free_gb - c - SCHED_MIN_HEADROOM_GIB for s in usable}
+    if usable and m.extra_gb > 0.01:
+        aux = max(usable, key=lambda s: s.free_gb)
+        room[aux.index] = max(0.0, room[aux.index]
+                              - m.extra_gb - AUX_BUFFER_GIB)
+    return usable, sum(room.values())
+
+
+def _place_spread(m: ModelReq, usable: list[Slot], frac: float) -> None:
+    """Spread `frac` of the model's layers over usable slots ∝ free space
+    (each keeps the scheduler margin — never fills a GPU to 100%)."""
+    c = device_compute_gb(m) + ROTATION_MIB / 1024   # each device holds a copy
+    aux_slot = max(usable, key=lambda s: s.free_gb) \
+        if m.extra_gb > 0.01 and frac > 0 else None
+    room = {}
+    for s in usable:
+        r = s.free_gb - c - SCHED_MIN_HEADROOM_GIB
+        if s is aux_slot:
+            r -= m.extra_gb + AUX_BUFFER_GIB
+        room[s.index] = max(0.0, r)
+    free_total = sum(room.values())
     if free_total <= 0:
         return
     w = _gpu_weights(m) * frac
     k = (kv_cache_gb(m) + m.ssm_state_gb) * frac
-    c = device_compute_gb(m) + ROTATION_MIB / 1024   # each device holds a copy
-    for s in gslots:
-        share = s.free_gb / free_total
+    for s in usable:
+        share = room[s.index] / free_total
         _add(s, m.name, "weights", w * share)
         _add(s, m.name, "kv", k * share)
         _add(s, m.name, "compute", c)
-    # mmproj/draft blobs aren't layer-split — they ride the main GPU
-    if m.extra_gb > 0.01 and frac > 0:
-        _add(max(gslots, key=lambda s: s.free_gb), m.name, "aux",
-             m.extra_gb + AUX_BUFFER_GIB)
+    if aux_slot is not None:
+        _add(aux_slot, m.name, "aux", m.extra_gb + AUX_BUFFER_GIB)
 
 
 def plan(models: list[ModelReq], hw: Hardware,
@@ -210,19 +232,18 @@ def plan(models: list[ModelReq], hw: Hardware,
                 _place_full(m, best)
                 placement = f"gpu{best.index}"
             else:
-                avail = sum(s.free_gb for s in gslots)
-                # each split GPU also carries a compute copy — solve the
-                # fraction of layers that fits: w·f + k·f + n_dev·c ≤ avail
-                fixed = len(gslots) * (device_compute_gb(m) + ROTATION_MIB / 1024)
+                # each participating GPU must hold a compute copy + the
+                # scheduler's per-device margin — too-full GPUs don't join
+                usable, avail = _spread_usable(m, gslots)
                 layer_gb = (_gpu_weights(m) + kv_cache_gb(m)
                             + m.ssm_state_gb)
-                frac = min(m.offload, max(0.0, (avail - fixed)) / layer_gb) \
+                frac = min(m.offload, avail / layer_gb) \
                     if layer_gb > 0 else 0.0
                 if frac >= 0.999:
-                    _place_spread(m, gslots, 1.0)
-                    placement = "split " + "+".join(f"gpu{s.index}" for s in gslots)
+                    _place_spread(m, usable, 1.0)
+                    placement = "split " + "+".join(f"gpu{s.index}" for s in usable)
                 elif frac > 0.005:
-                    _place_spread(m, gslots, frac)
+                    _place_spread(m, usable, frac)
                     rest = 1 - frac
                     _add(ram, m.name, "weights", _gpu_weights(m) * rest)
                     _add(ram, m.name, "kv", kv_cache_gb(m) * rest)
@@ -254,8 +275,8 @@ def plan(models: list[ModelReq], hw: Hardware,
             placement = "cpu only (no GPU detected)"
 
         out_models.append({
-            "name": m.name, "ctx": m.ctx, "kv_type": m.kv_type,
-            "parallel": m.parallel,
+            "name": m.name, "ctx": m.ctx, "ctx_native": m.ctx_native,
+            "kv_type": m.kv_type, "parallel": m.parallel,
             "weights_gb": round(m.weights_gb, 2),
             "cpu_weights_gb": round(m.cpu_weights_gb, 2),
             "extra_gb": round(m.extra_gb, 2),

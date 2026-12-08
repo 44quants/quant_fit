@@ -42,15 +42,44 @@ function colorFor(name) {
 }
 
 // ------------------------------------------------------------------ tooltip
+// one #tip element, two drivers: mouse-follow for SVG segments (tip()),
+// anchored above/below for HTML elements carrying data-tip (sieve style).
 let tipEl = null;
-function tip(text, ev) {
-  if (!text) { tipEl?.remove(); tipEl = null; return; }
+function _mkTip() {
   if (!tipEl) { tipEl = H('div'); tipEl.id = 'tip'; document.body.appendChild(tipEl); }
-  tipEl.textContent = text;
+  return tipEl;
+}
+function tip(text, ev) {
+  const el = _mkTip();
+  if (!text) { el.classList.add('hidden'); return; }
+  el.textContent = text; el.classList.remove('hidden');
   if (ev) {
-    tipEl.style.left = Math.min(innerWidth - tipEl.offsetWidth - 8, ev.clientX + 12) + 'px';
-    tipEl.style.top = (ev.clientY + 14) + 'px';
+    el.style.left = Math.min(innerWidth - el.offsetWidth - 8, ev.clientX + 12) + 'px';
+    el.style.top = Math.min(innerHeight - el.offsetHeight - 8, ev.clientY + 16) + 'px';
   }
+}
+function tipAnchor(anchor) {
+  const el = _mkTip();
+  el.textContent = anchor.dataset.tip; el.classList.remove('hidden');
+  const r = anchor.getBoundingClientRect(), w = el.offsetWidth;
+  el.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + 'px';
+  const above = r.top - el.offsetHeight - 7;
+  el.style.top = (above > 4 ? above : r.bottom + 7) + 'px';
+}
+document.addEventListener('mouseover', e => {
+  const t = e.target.closest?.('[data-tip]');
+  if (t) tipAnchor(t);
+});
+document.addEventListener('mouseout', e => {
+  if (e.target.closest?.('[data-tip]')) _mkTip().classList.add('hidden');
+});
+document.addEventListener('scroll', () => _mkTip().classList.add('hidden'), true);
+
+function toast(msg) {
+  const t = H('div', 'toast', esc(msg));
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('in'));
+  setTimeout(() => { t.classList.remove('in'); setTimeout(() => t.remove(), 400); }, 3400);
 }
 
 // ------------------------------------------------------------------ data
@@ -102,7 +131,11 @@ function modelCard(m) {
       ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
       ${m.loaded ? '<span class="chip warn">resident</span>' : ''}
     </div>`;
-  c.title = 'drag to the machine (or click)';
+  const bits = [m.name, `${m.size_gb} GB`];
+  if (m.quant) bits.push(m.quant);
+  if (m.param_size) bits.push(m.param_size);
+  if (m.loaded) bits.push('resident in ollama');
+  c.setAttribute('data-tip', bits.join(' · ') + ' — click or drag onto the machine');
   attachDrag(c, { name: m.name });
   c.addEventListener('click', () => { if (!c._dragged) addToLoadout({ name: m.name }); });
   return c;
@@ -115,6 +148,7 @@ function tagRow(base, t) {
   r.innerHTML = `<span>${esc(t.tag)}</span>
     ${t.ctx ? `<span class="chip mini">${esc(t.ctx.replace(' context window',''))}</span>` : ''}
     <span class="tsize">${esc(t.size || '')}</span>`;
+  r.setAttribute('data-tip', `${full}${t.size ? ' · ' + t.size : ''} — click or drag to add`);
   attachDrag(r, { name: full, size_gb: t.size_gb });
   r.addEventListener('click', () => { if (!r._dragged) addToLoadout({ name: full, size_gb: t.size_gb }); });
   return r;
@@ -171,7 +205,24 @@ function renderPalette() {
         `↓ ${esc(n)} — ${esc(s.status)} ${s.pct != null ? s.pct + '%' : ''}`).join('<br>');
       body.appendChild(pb);
     }
-    for (const m of S.models) body.appendChild(modelCard(m));
+    // group ctx-variants of the same family — qwen4-256k + qwen4-1m → 'qwen4'
+    const fam = n => n.split(':')[0].replace(/-\d+[km]$/i, '');
+    const groups = new Map();
+    for (const m of S.models) {
+      const f = fam(m.name);
+      if (!groups.has(f)) groups.set(f, []);
+      groups.get(f).push(m);
+    }
+    for (const [f, ms] of groups) {
+      if (ms.length > 1) {
+        const g = H('div', 'pal-group');
+        g.appendChild(H('h5', null, `${esc(f)} <span class="dim">${ms.length} variants</span>`));
+        for (const m of ms) g.appendChild(modelCard(m));
+        body.appendChild(g);
+      } else {
+        body.appendChild(modelCard(ms[0]));
+      }
+    }
   } else {
     const box = H('div');
     const inp = H('input', 'pal-search');
@@ -245,10 +296,115 @@ function attachDrag(el, spec) {
 }
 
 // ------------------------------------------------------------------ loadout
+// auto-fit: the fastest place is always all-GPU. When a model lands on
+// cpu/partial, walk a ctx ladder down until the shared plan puts it fully
+// on the GPUs — the real-world knob that changes placement most.
+const CTX_LADDER = [524288, 262144, 131072, 65536, 32768, 16384, 8192, 4096, 2048];
+function placeRank(p) {
+  if (!p) return 0;
+  if (p.startsWith('gpu') || p.startsWith('split')) return 3;   // all-GPU
+  if (p.includes('gpu')) return 2;                              // partial offload
+  return 1;                                                     // cpu only
+}
+function placeScore(pm) {
+  // higher = faster placement; partials ranked by their GPU fraction
+  const p = pm?.placement || '';
+  const r = placeRank(p);
+  if (r === 3) return 300;
+  if (r === 2) { const m = p.match(/(\d+)%\s*gpu/); return 200 + (m ? +m[1] : 0); }
+  return 100;
+}
+async function planFor(models) {
+  return api('/api/plan', { method: 'POST', body: { models } });
+}
+async function autoFit(l, { announce = true } = {}) {
+  if (l.offload < 1) return false;               // user pinned offload — respect it
+  const p0 = await planFor(S.loadout).catch(() => null);
+  if (!p0 || p0.error) return false;
+  const pm0 = (p0.models || []).find(m => m.name === l.name);
+  if (placeRank(pm0?.placement) === 3) return false;  // already fastest
+  const native = pm0?.ctx_native || 0;
+  const ctxMax = Math.min(S.ctxCap || Infinity, native || Infinity) || (l.ctx || 8192);
+  const cur = Math.min(l.ctx || pm0?.ctx || 8192, ctxMax);
+  const cands = [...new Set(CTX_LADDER.filter(c => c < cur).concat([2048]))];
+  let best = null, bestScore = placeScore(pm0);
+  for (const c of cands) {
+    const trial = S.loadout.map(x => x === l ? { ...x, ctx: c } : x);
+    const p = await planFor(trial).catch(() => null);
+    if (!p || p.error) continue;
+    const pm = (p.models || []).find(m => m.name === l.name);
+    const s = placeScore(pm);
+    if (s >= 300) { best = c; break; }                // largest ctx that fits
+    if (s > bestScore) { best = c; bestScore = s; }
+  }
+  if (best != null && best !== l.ctx) {
+    l.ctx = best;
+    if (announce) toast(`⚡ ${l.name.split(':')[0]} — ctx auto-tuned to ${fmtCtx(best)} to fit GPU`);
+    return true;
+  }
+  return false;
+}
+function ctxLoadGb(plan, name) {
+  // ctx-dependent footprint (KV + compute copies) for one model, summed
+  // across all slots — the number that shrinks when ctx shrinks.
+  let gb = 0;
+  for (const s of plan.slots || [])
+    for (const seg of s.segments || [])
+      if (seg.model === name && (seg.part === 'kv' || seg.part === 'compute'))
+        gb += seg.gb;
+  return gb;
+}
+async function autoFitAll({ silent = false } = {}) {
+  // Greedy fixpoint: while anything is off-GPU, shrink the model with the
+  // biggest ctx-dependent footprint (KV+compute) one ladder rung — the
+  // ctx hog pays the ctx price so the whole loadout lands on GPU.
+  let any = false;
+  for (let round = 0; round < 30; round++) {
+    const p = await planFor(S.loadout).catch(() => null);
+    if (!p || p.error) break;
+    const ms = p.models || [];
+    if (!ms.some(m => placeScore(m) < 300)) break;
+    const cand = [...ms]
+      .map(m => ({ m, l: S.loadout.find(x => x.name === m.name) }))
+      .filter(({ m, l }) => {
+        const cur = (l && l.ctx) || m.ctx_native || m.ctx;
+        return CTX_LADDER.some(c => c < cur);
+      })
+      .sort((a, b) => ctxLoadGb(p, b.m.name) - ctxLoadGb(p, a.m.name)
+        || b.m.total_gb - a.m.total_gb)[0];
+    if (!cand) break;
+    const cur = cand.l.ctx || cand.m.ctx_native || cand.m.ctx;
+    cand.l.ctx = CTX_LADDER.find(c => c < cur);   // ladder is desc → next rung down
+    any = true;
+  }
+  // Restore pass: everything on GPU now — hand ctx back, add-order priority,
+  // each model raised as high as it can go while the whole loadout stays rank3.
+  for (const l of S.loadout) {
+    const p = await planFor(S.loadout).catch(() => null);
+    if (!p || p.error) break;
+    const pm = (p.models || []).find(m => m.name === l.name);
+    const cap = Math.min(S.ctxCap || Infinity, pm?.ctx_native || Infinity);
+    let cur = l.ctx || pm?.ctx || 0;
+    for (const c of CTX_LADDER.filter(c => c > cur && c <= cap).reverse()) {
+      const trial = S.loadout.map(x => x === l ? { ...x, ctx: c } : x);
+      const q = await planFor(trial).catch(() => null);
+      if (q && !q.error && (q.models || []).every(m => placeScore(m) >= 300)) {
+        l.ctx = c; cur = c; any = true;
+      } else break;
+    }
+  }
+  if (!silent) {
+    if (any) toast('⚡ optimized — ctx tuned to keep everything on GPU');
+    else toast('already fastest — everything lands on GPU');
+  }
+  renderLoadout(); replan();
+  return any;
+}
+
 function addToLoadout(spec) {
   if (S.loadout.some(l => l.name === spec.name)) return;
   const isLocal = S.models.some(m => m.name === spec.name);
-  S.loadout.push({
+  const l = {
     name: spec.name,
     ctx: spec.ctx || 0,            // 0 = server decides (native/cap)
     kv_type: spec.kv_type || S.serverKv,
@@ -256,10 +412,18 @@ function addToLoadout(spec) {
     parallel: spec.parallel || 1,
     size_gb: spec.size_gb || 0,
     downloaded: isLocal || spec.downloaded === true,
-  });
+  };
+  S.loadout.push(l);
   colorFor(spec.name);
   renderLoadout();
   schedulePlan();
+  // tune it (and anything it displaced) to the fastest placement —
+  // keep the new model's ctx high, then let the fixpoint shrink hogs
+  (async () => {
+    const ch = await autoFit(l);
+    const ch2 = await autoFitAll({ silent: true });
+    if (ch || ch2) { renderLoadout(); replan(); }
+  })();
 }
 function removeFromLoadout(name) {
   S.loadout = S.loadout.filter(l => l.name !== name);
@@ -281,11 +445,11 @@ function loadoutCard(l, planned) {
   const head = H('div', 'lm-head');
   head.innerHTML = `
     <span class="lm-dot" style="background:${color};color:${color}"></span>
-    <span class="lm-name" title="${esc(l.name)}">${esc(l.name)}</span>
-    ${l.downloaded === false ? '<span class="chip pull" title="not pulled yet — verify will download it">pull</span>' : ''}
+    <span class="lm-name" data-tip="${esc(l.name)}${planned ? ' → ' + esc(planned.placement || '') : ''}">${esc(l.name)}</span>
+    ${l.downloaded === false ? '<span class="chip pull" data-tip="not pulled yet — verify will download it">pull</span>' : ''}
     <span class="lm-total">${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
     <span class="lm-chev">▶</span>
-    <span class="lm-x" title="remove">×</span>`;
+    <span class="lm-x" data-tip="remove">×</span>`;
   head.addEventListener('mouseenter', () => highlightModel(l.name));
   head.addEventListener('mouseleave', () => highlightModel(null));
   head.querySelector('.lm-x').addEventListener('click', ev => {
@@ -295,6 +459,19 @@ function loadoutCard(l, planned) {
   d.appendChild(head);
 
   const body = H('div', 'lm-body');
+  // --- auto-fit button: tune ctx to keep this model fully on GPU
+  const fitBtn = H('button', 'lm-fit', '⚡ fit to GPU');
+  fitBtn.setAttribute('data-tip', 'auto-tune context so this model lands on the fastest place (GPU)');
+  fitBtn.addEventListener('click', async () => {
+    fitBtn.disabled = true;
+    const changed = await autoFit(l);
+    fitBtn.disabled = false;
+    if (!changed) toast(`${l.name.split(':')[0]} — already on the fastest placement`);
+    renderLoadout(); replan();
+  });
+  const fitRow = H('div', 'lm-row');
+  fitRow.appendChild(fitBtn);
+  body.appendChild(fitRow);
   // --- context knob
   const ctxRow = H('div', 'lm-row');
   ctxRow.appendChild(H('label', null, 'context'));
@@ -323,6 +500,7 @@ function loadoutCard(l, planned) {
     ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
     schedulePlan();
   });
+  ctxSlider.setAttribute('data-tip', 'context length — KV cache scales with this');
   ctxRow.appendChild(ctxSlider); ctxRow.appendChild(ctxVal);
   body.appendChild(ctxRow);
   const nativeLbl = H('div', null,
@@ -338,6 +516,7 @@ function loadoutCard(l, planned) {
     kvSel.appendChild(o);
   }
   kvSel.addEventListener('change', () => { l.kv_type = kvSel.value; schedulePlan(); });
+  kvSel.setAttribute('data-tip', 'KV cache quantization — server default wins if the load overrides it');
   body.appendChild(knob(l, 'kv cache', kvSel));
 
   // --- offload slider
@@ -346,6 +525,7 @@ function loadoutCard(l, planned) {
   const offS = H('input'); offS.type = 'range';
   offS.min = 0; offS.max = 100; offS.value = Math.round(l.offload * 100);
   const offV = H('span', 'val mono', l.offload >= 1 ? 'auto' : Math.round(l.offload * 100) + '%');
+  offS.setAttribute('data-tip', 'fraction of layers forced onto GPU — auto lets the scheduler decide');
   offS.addEventListener('input', () => {
     l.offload = +offS.value >= 100 ? 1.0 : +offS.value / 100;
     offV.textContent = l.offload >= 1 ? 'auto' : offS.value + '%';
@@ -358,6 +538,7 @@ function loadoutCard(l, planned) {
   const parSel = H('select');
   for (const n of [1, 2, 4]) { const o = H('option', null, n + (n === 1 ? ' slot' : ' slots')); o.value = n; if (l.parallel === n) o.selected = true; parSel.appendChild(o); }
   parSel.addEventListener('change', () => { l.parallel = +parSel.value; schedulePlan(); });
+  parSel.setAttribute('data-tip', 'concurrent request slots — multiplies the KV cache');
   body.appendChild(knob(l, 'parallel', parSel));
 
   // --- breakdown bar
@@ -372,7 +553,7 @@ function loadoutCard(l, planned) {
       const i = H('i');
       i.style.width = (100 * gb / planned.total_gb) + '%';
       i.style.background = partFill(color, part);
-      i.title = `${part} ${fmtGB(gb)} GiB`;
+      i.setAttribute('data-tip', `${part} ${fmtGB(gb)} GiB`);
       br.appendChild(i);
     }
     body.appendChild(br);
@@ -429,6 +610,7 @@ function renderLoadout() {
       <div class="verdict ${cls}"><span class="v-dot"></span><span>${esc(vt)}</span></div>
       <div class="foot-acts">
         <button class="primary" id="btn-verify" ${S.loadout.length && !S.verifying ? '' : 'disabled'}>⚡ test on hardware</button>
+        <button id="btn-optimize" data-tip="auto-tune contexts so the whole loadout lands on the fastest place (GPU)" ${S.loadout.length ? '' : 'disabled'}>optimize</button>
         <button id="btn-clear" ${S.loadout.length ? '' : 'disabled'}>clear</button>
       </div>
       <label style="display:flex;align-items:center;gap:6px;margin-top:7px;font-size:11px;color:var(--dim)">
@@ -439,6 +621,7 @@ function renderLoadout() {
         <select id="loadout-pick" style="flex:1"><option value="">load…</option></select>
       </div>`;
     $('#btn-verify')?.addEventListener('click', startVerify);
+    $('#btn-optimize')?.addEventListener('click', autoFitAll);
     $('#btn-clear')?.addEventListener('click', () => {
       S.loadout = []; S.colors = {}; S.plan = null;
       renderLoadout(); renderMachine();

@@ -105,3 +105,15 @@ CPU offload path ok.
 - Selenium harness: `uv run python tests/shot.py [scenario...]` →
   `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
 - `node --check qfit/web/*.js` for JS syntax.
+- Split packing keeps `SCHED_MIN_HEADROOM_GIB` (0.45) per GPU and only
+  spreads over slots that can hold a compute copy (`_spread_usable`) —
+  a too-full GPU doesn't join a split. Aux (mmproj/draft) reserves room
+  on the roomiest GPU *before* weight shares are computed.
+- Auto-fit (app.js): `CTX_LADDER` is DESCENDING — `find(c=>c<cur)` steps
+  one rung; `.reverse()` would jump to 2048 (was a bug). `autoFitAll`
+  = shrink-hog fixpoint + add-order restore pass.
+- Restart pattern: `pkill -f 'qfit [s]erve'` — a plain `qfit serve`
+  pattern self-matches the invoking shell's cmdline and kills it.
+- Palette groups ctx variants by family stem (strip `-Nk` suffix);
+  tooltips are `data-tip` + `#tip` delegation (sieve-style), SVG
+  segments keep the mouse-follow `tip()`.

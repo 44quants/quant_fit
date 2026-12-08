@@ -68,10 +68,22 @@ Calibrated on ollama 0.40.21 (2× RTX 3090) against
 - **placement** — mimics the scheduler (`OLLAMA_SCHED_SPREAD=false`):
   single GPU if its *pessimistic* need fits (ollama prices KV at f16
   and counts CPU-mapped bytes for the decision); else layers spread
-  ∝ free VRAM; else the remainder offloads to RAM.
+  ∝ free VRAM over GPUs that can hold a compute copy + the 0.45 GiB
+  scheduler margin (aux blobs reserve room on the roomiest GPU);
+  else the remainder offloads to RAM.
+
+## Auto-fit
+
+Dropping a model on the machine tunes its context to the fastest
+placement automatically: it walks a ctx ladder (512k…2k) and keeps the
+largest window that lands all-GPU (split counts). Per-card **⚡ fit to
+GPU** re-tunes one model; **optimize** in the loadout footer runs the
+global fixpoint — while anything is CPU-offloaded it shrinks the model
+with the biggest ctx footprint (KV+compute) one rung, then hands ctx
+back in add-order while everything stays on GPU.
 
 Verified errors on this machine: llama3.1:8b −4.6% @8k, −1.5% @128k
-(split), qwen4-256k:35b-a3b −2.7% (split, 13 GiB PLE in RAM),
+(split), qwen4-256k:35b-a3b −4.9% (split, 13 GiB PLE in RAM),
 gemma4:e2b +22% (multimodal + draft-MTP — note `/api/ps` under-reports
 its `size_vram` ~10×, so verify falls back to the nvidia-smi delta),
 qwen3.5:4b −12% (hybrid), smollm2:135m −0.11 GiB abs.
