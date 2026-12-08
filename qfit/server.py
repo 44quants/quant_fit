@@ -45,6 +45,7 @@ class ModelSpec(BaseModel):
     kv_type: str | None = None
     offload: float = 1.0
     parallel: int = 1
+    iid: int | None = None          # loadout instance id (dup models allowed)
     # for registry models: tag + known size/arch override
     size_gb: float | None = None
 
@@ -162,7 +163,19 @@ class State:
                 spec["ctx"] = ctx_cap
             r = resolve.to_req(spec, a, server_kv=server_kv)
             reqs.append(r)
-        return reqs
+        # identical loads share one ollama runner — merge into a single req
+        # with summed parallel slots (weights/KV-scaffold counted once)
+        merged: dict[tuple, sizing.ModelReq] = {}
+        for r in reqs:
+            key = (r.name, r.ctx, r.kv_type, r.offload)
+            if key in merged:
+                m = merged[key]
+                m.parallel += r.parallel
+                m.count += 1
+                m.iids += r.iids
+            else:
+                merged[key] = r
+        return list(merged.values())
 
     def plan_for(self, specs: list[ModelSpec]) -> dict:
         reqs = self.reqs(specs)

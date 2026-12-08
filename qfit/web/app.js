@@ -7,7 +7,8 @@ const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
 
 const S = window.QFIT = {
   hw: null, models: [], ps: [],
-  loadout: [],            // [{name, ctx, kv_type, offload, parallel}]
+  loadout: [],            // [{iid, name, ctx, kv_type, offload, parallel}]
+  iid: 0,                 // loadout instance counter
   plan: null, pulls: {},
   colors: {},             // model -> hex
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
@@ -137,7 +138,8 @@ async function replan() {
 
 // ------------------------------------------------------------------ palette
 function modelCard(m, aliases = []) {
-  const inLoad = S.loadout.some(l => l.name === m.name);
+  const nInLoad = S.loadout.filter(l => l.name === m.name).length;
+  const inLoad = nInLoad > 0;
   const c = H('div', 'mcard' + (inLoad ? ' in-load' : ''));
   c.innerHTML = `
     <div class="mname">${esc(m.name)}</div>
@@ -146,12 +148,14 @@ function modelCard(m, aliases = []) {
       ${m.quant ? `<span class="chip">${m.quant}</span>` : ''}
       ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
       ${m.loaded ? '<span class="chip warn">resident</span>' : ''}
+      ${nInLoad > 1 ? `<span class="chip acc">×${nInLoad}</span>` : ''}
     </div>`;
   const bits = [m.name, `${m.size_gb} GB`];
   if (m.quant) bits.push(m.quant);
   if (m.param_size) bits.push(m.param_size);
   if (aliases.length) bits.push('same weights as ' + aliases.join(', '));
   if (m.loaded) bits.push('resident in ollama');
+  if (nInLoad) bits.push(`${nInLoad} instance${nInLoad > 1 ? 's' : ''} in loadout — click adds another`);
   c.setAttribute('data-tip', bits.join(' · ') + ' — click or drag onto the machine');
   attachDrag(c, { name: m.name });
   c.addEventListener('click', () => { if (!c._dragged) addToLoadout({ name: m.name }); });
@@ -503,9 +507,9 @@ async function autoFitAll({ silent = false } = {}) {
 }
 
 function addToLoadout(spec) {
-  if (S.loadout.some(l => l.name === spec.name)) return;
   const isLocal = S.models.some(m => m.name === spec.name);
   const l = {
+    iid: ++S.iid,
     name: spec.name,
     ctx: spec.ctx || 0,            // 0 = server decides (native/cap)
     kv_type: spec.kv_type || S.serverKv,
@@ -516,7 +520,7 @@ function addToLoadout(spec) {
   };
   S.loadout.push(l);
   colorFor(spec.name);
-  renderLoadout();
+  renderLoadout(); renderPalette();
   schedulePlan();
   // tune it (and anything it displaced) to the fastest placement —
   // keep the new model's ctx high, then let the fixpoint shrink hogs
@@ -526,10 +530,10 @@ function addToLoadout(spec) {
     if (ch || ch2) { renderLoadout(); replan(); }
   })();
 }
-function removeFromLoadout(name) {
-  S.loadout = S.loadout.filter(l => l.name !== name);
-  delete S.colors[name];
-  renderLoadout(); schedulePlan();
+function removeFromLoadout(l) {
+  S.loadout = S.loadout.filter(x => x !== l);
+  if (!S.loadout.some(x => x.name === l.name)) delete S.colors[l.name];
+  renderLoadout(); renderPalette(); schedulePlan();
 }
 
 function knob(lm, label, inner) {
@@ -547,6 +551,7 @@ function loadoutCard(l, planned) {
   head.innerHTML = `
     <span class="lm-dot" style="background:${color};color:${color}"></span>
     <span class="lm-name" data-tip="${esc(l.name)}${planned ? ' → ' + esc(planned.placement || '') : ''}">${esc(l.name)}</span>
+    ${planned && planned.count > 1 ? `<span class="chip acc" data-tip="${planned.count} identical instances share one ollama load — parallel slots summed, weights counted once">×${planned.count}</span>` : ''}
     ${l.ctx_auto ? `<span class="ctx-auto" data-tip="ctx auto-tuned to ${esc(fmtCtx(l.ctx))} (native ${esc(fmtCtx(planned?.ctx_native || 0))}) to fit GPU">⚡</span>` : ''}
     ${l.downloaded === false ? '<span class="chip pull" data-tip="not pulled yet — verify will download it">pull</span>' : ''}
     <span class="lm-total">${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
@@ -555,7 +560,7 @@ function loadoutCard(l, planned) {
   head.addEventListener('mouseenter', () => highlightModel(l.name));
   head.addEventListener('mouseleave', () => highlightModel(null));
   head.querySelector('.lm-x').addEventListener('click', ev => {
-    ev.stopPropagation(); removeFromLoadout(l.name);
+    ev.stopPropagation(); removeFromLoadout(l);
   });
   head.addEventListener('click', () => { l.open = !l.open; d.classList.toggle('open', l.open); });
   d.appendChild(head);
@@ -741,7 +746,8 @@ function sysDigest(v) {
     const capped = l?.ctx_auto || (m.warnings || []).some(w => /clamp/i.test(w));
     const ctx = `<span class="sd-ctx" data-tip="context ${m.ctx.toLocaleString()}${capped ? ' — capped to fit (native ' + fmtCtx(m.ctx_native || m.ctx) + ')' : ''}">`
       + `${fmtCtx(m.ctx)}${capped ? '<span class="ctx-auto">⚡</span>' : ''}</span>`;
-    return `<div class="sd-row"><span class="sd-name" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}</span>`
+    const dup = (m.count || 1) > 1 ? ` <span class="ctx-auto">×${m.count}</span>` : '';
+    return `<div class="sd-row"><span class="sd-name" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}${dup}</span>`
       + ctx
       + `<span class="sd-place ${cls}">${esc(m.placement || '?')}</span></div>`;
   }).join('');
@@ -786,8 +792,11 @@ function renderLoadout() {
       drop models here to see<br>how they'd fit</div>`;
   }
   const planned = {};
-  for (const m of S.plan?.models || []) planned[m.name] = m;
-  for (const l of S.loadout) body.appendChild(loadoutCard(l, planned[l.name]));
+  for (const m of S.plan?.models || [])
+    for (const iid of (m.iids && m.iids.length ? m.iids : [null]))
+      planned[iid ?? m.name] = m;
+  for (const l of S.loadout)
+    body.appendChild(loadoutCard(l, planned[l.iid] ?? planned[l.name]));
 
   // footer
   const foot = $('#loadout-foot');
@@ -854,7 +863,7 @@ function renderLoadout() {
       const d = await api('/api/loadouts');
       const lo = (d.loadouts || []).find(x => x.name === pick.value);
       if (lo) {
-        S.loadout = (lo.spec.models || []).map(m => ({ open: false, ...m }));
+        S.loadout = (lo.spec.models || []).map(m => ({ open: false, ...m, iid: ++S.iid }));
         for (const m of S.loadout) colorFor(m.name);
         renderLoadout(); schedulePlan();
       }

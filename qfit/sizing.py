@@ -64,6 +64,8 @@ class ModelReq:
     kv_type: str = "q8_0"
     offload: float = 1.0              # user-pinned GPU layer fraction (1 = auto)
     parallel: int = 1
+    count: int = 1                  # identical loadout instances merged into this req
+    iids: list[int] = field(default_factory=list)
     # resolved from /api/show or registry:
     weights_gb: float = 0.0
     layers: int = 0
@@ -279,6 +281,7 @@ def plan(models: list[ModelReq], hw: Hardware,
         out_models.append({
             "name": m.name, "ctx": m.ctx, "ctx_native": m.ctx_native,
             "kv_type": m.kv_type, "parallel": m.parallel,
+            "count": m.count, "iids": m.iids,
             "weights_gb": round(m.weights_gb, 2),
             "cpu_weights_gb": round(m.cpu_weights_gb, 2),
             "extra_gb": round(m.extra_gb, 2),
