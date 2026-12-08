@@ -167,9 +167,11 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const ramCap = ram ? ram.capacity_gb : hw.ram_total_gb;
   const ramFull = ram ? (ram.used_gb + ram.system_gb) : hw.ram_used_gb;
   const nDim = 4;
+  const dimmBank = el('g', {}, board);
+  clickable(dimmBank, { kind: 'ram' });
   for (let i = 0; i < nDim; i++) {
     const x = dimmX0 + i * (dimmW + dimmGap);
-    const dg = el('g', {}, board);
+    const dg = el('g', {}, dimmBank);
     el('rect', { x: x - 3, y: dimmY - 4, width: dimmW + 6, height: dimmH + 8, rx: 4, class: 'dev-frame' }, dg);
     el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 2, fill: 'url(#dimm-tex)', stroke: '#2a3347' }, dg);
     // fill portion — each dimm shows its share of total use
@@ -179,7 +181,6 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     // contact pins at bottom
     el('rect', { x, y: dimmY + dimmH - 6, width: dimmW, height: 6, fill: '#c9a86a', opacity: .5 }, dg);
     dg.setAttribute('class', 'dimm');
-    clickable(dg, { kind: 'ram' });
   }
   txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY - 16, 'RAM', 'mch-title', 'middle');
   txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY + dimmH + 26,

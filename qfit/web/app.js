@@ -1109,6 +1109,10 @@ function renderNodePop() {
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && S.nodePop) { S.nodePop = null; renderNodePop(); }
 });
+// any click that isn't on a node/popup dismisses the inspector
+document.addEventListener('click', () => {
+  if (S.nodePop) { S.nodePop = null; renderNodePop(); }
+});
 
 // ------------------------------------------------------------------ verify
 async function startVerify() {
