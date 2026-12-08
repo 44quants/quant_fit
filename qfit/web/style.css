@@ -60,7 +60,7 @@ nav a {
 }
 nav a:hover { color: var(--fg); background: var(--bg3); }
 nav a.active { color: var(--accent); background: var(--bg3); }
-.nav-right { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--dim); flex-shrink: 0; padding-left: 10px; }
+.nav-right { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--dim); flex-shrink: 0; padding-left: 10px; padding-right: 10px; }
 .nav-right.ok::before { content: "● "; color: var(--green); }
 .nav-right.down::before { content: "● "; color: var(--red); }
 .badge {
