@@ -364,7 +364,7 @@ function loadoutCard(l, planned) {
   if (planned) {
     const br = H('div', 'lm-break');
     const parts = [['weights', planned.weights_gb - (planned.cpu_weights_gb || 0)],
-                   ['kv', planned.kv_gb],
+                   ['aux', planned.extra_gb || 0], ['kv', planned.kv_gb],
                    ['state', planned.state_gb || 0], ['compute', planned.compute_gb],
                    ['cpu-map', planned.cpu_weights_gb || 0]];
     for (const [part, gb] of parts) {

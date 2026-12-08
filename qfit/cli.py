@@ -237,7 +237,7 @@ def verify(names: list[str] = typer.Argument(...),
                   f"{a.get('vram_gb','?')}",
                   f"{r.get('error_pct','?')}",
                   str(a.get("processor") or r.get("error") or "?"),
-                  r.get("error") or "")
+                  r.get("note") or r.get("error") or "")
     con.print(t)
     if res.get("avg_abs_error_pct") is not None:
         con.print(f"avg |err| = {res['avg_abs_error_pct']}%")

@@ -76,18 +76,29 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
             delta = {i: round(gpu_now.get(i, 0) - base_gpu.get(i, 0), 2)
                      for i in gpu_now}
             if psr:
-                actual_vram = psr.get("size_vram", 0) / 1024**3
+                ps_vram = psr.get("size_vram", 0) / 1024**3
                 actual_total = psr.get("size", 0) / 1024**3
+                # nvidia-smi delta is ground truth — ollama's size_vram
+                # under-reports on multi-blob archs (gemma4 reports only
+                # the ~0.3 GiB draft model while real use is ~3 GiB).
+                smi_vram = round(sum(delta.values()), 2)
+                under = smi_vram > 0.3 and ps_vram < 0.6 * smi_vram
+                actual_vram = smi_vram if under else ps_vram
                 rec["actual"] = {
                     "size_gb": round(actual_total, 2),
                     "vram_gb": round(actual_vram, 2),
-                    "cpu_gb": round(actual_total - actual_vram, 2),
+                    "vram_ps_gb": round(ps_vram, 2),
+                    "cpu_gb": round(actual_total - ps_vram, 2),
                     "processor": psr.get("processor") or
-                        ("100% GPU" if actual_vram >= actual_total - 0.05
+                        ("100% GPU" if ps_vram >= actual_total - 0.05
                          else "split"),
                     "context_length": psr.get("context_length"),
                     "gpu_delta": delta,
                 }
+                if under:
+                    rec["note"] = ("ollama ps under-reports VRAM for this "
+                                   "arch — scored vs nvidia-smi Δ "
+                                   f"{smi_vram:.1f} GiB")
                 pred_vram = rec["predicted"].get("vram_gb")
                 if pred_vram:
                     err = 100 * (actual_vram - pred_vram) / pred_vram

@@ -33,19 +33,28 @@ def local_arch(name: str, ollama: OllamaClient,
                models_dir: str = "") -> dict[str, Any]:
     weights_gb = (tags_entry or {}).get("size", 0) / gguf.GiB
     meta = _meta_from_show(ollama.show(name))
+    name_only, _, tag = name.partition(":")
+    tag = tag or "latest"
     # MoE/PLE? then we need the tensor table from the local blob — some
-    # tensors (per-layer embeddings) are CPU-mapped and don't use VRAM.
-    if models_dir and any(k.endswith("expert_count") or ".ple." in k
+    # tensors (per-layer embeddings, PLE token_embd) are CPU-mapped and
+    # don't use VRAM.
+    if models_dir and any(k.endswith("expert_count") or "per_layer" in k
                           for k in meta):
-        name_only, _, tag = name.partition(":")
-        bp = gguf.local_blob_path(name_only, tag or "latest", models_dir)
+        bp = gguf.local_blob_path(name_only, tag, models_dir)
         if bp:
             try:
                 full = gguf.read_local_meta(bp, want_tensors=True)
                 meta["__tensors__"] = full.get("__tensors__")
             except OSError:
                 pass
-    a = gguf.meta_to_arch(meta, weights_gb, registry_name(name))
+    # mmproj (vision/audio) + speculative draft blobs ride the same tag and
+    # land on the GPU eagerly at load — count them separately.
+    extra_gb = 0.0
+    if models_dir:
+        extra_gb = (gguf.extra_blob_bytes(
+            gguf.local_manifest_layers(name_only, tag, models_dir)) / gguf.GiB)
+    a = gguf.meta_to_arch(meta, weights_gb, registry_name(name),
+                          extra_gb=extra_gb)
     det = (tags_entry or {}).get("details") or {}
     a["quant"] = det.get("quantization_level") or ""
     a["param_label"] = a["param_label"] or det.get("parameter_size") or ""
@@ -66,8 +75,10 @@ def remote_arch(name: str, tag: str, size_gb: float = 0.0,
             pass
     info = gguf.manifest_layers(name, tag)
     blob_gb = (info.get("size") or 0) / gguf.GiB
+    extra_gb = (info.get("extra_bytes") or 0) / gguf.GiB
     meta, _ = gguf.fetch_remote_meta(name, tag)
-    a = gguf.meta_to_arch(meta, size_gb or blob_gb, registry_name(name))
+    a = gguf.meta_to_arch(meta, size_gb or blob_gb, registry_name(name),
+                          extra_gb=extra_gb)
     a["weights_gb"] = size_gb or blob_gb
     try:
         cp.parent.mkdir(parents=True, exist_ok=True)
@@ -104,6 +115,7 @@ def to_req(spec: dict, arch: dict, server_kv: str = "q8_0",
         quant=arch.get("quant") or "",
         params=int(arch.get("params") or 0),
         cpu_weights_gb=float(arch.get("cpu_weights_gb") or 0.0),
+        extra_gb=float(arch.get("extra_gb") or 0.0),
         downloaded=bool(arch.get("downloaded", True)),
         download_gb=float(arch.get("download_gb") or 0.0),
     )

@@ -13,6 +13,7 @@ export function partFill(color, part) {
   if (part === 'compute') return mix(color, '#000000', 0.42);
   if (part === 'host') return mix(color, '#000000', 0.30);
   if (part === 'experts' || part === 'cpu-map') return mix(color, '#c9a86a', 0.35);
+  if (part === 'aux') return mix(color, '#a78bfa', 0.45);
   return color;
 }
 function hexRgb(h) {

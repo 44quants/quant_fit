@@ -60,14 +60,20 @@ Calibrated on ollama 0.40.21 (2× RTX 3090) against
   ~0.28 GiB `CPU_Mapped` stub.
 - **CPU-mapped weights** — some tensors never touch VRAM even at "100%
   GPU" (observed: qwen4exp's `per_layer_token_embd` — 13.1 GiB PLE
-  table). Detected via the GGUF tensor table.
+  table; gemma4 also CPU-maps `token_embd` — full-PLE arch detected by
+  `per_layer_model_proj`). Detected via the GGUF tensor table.
+- **auxiliary blobs** — multimodal mmproj (`projector` layer) and
+  speculative `draft` models in the same manifest load eagerly on GPU
+  (~+0.2 GiB buffers each); counted as a separate `aux` segment.
 - **placement** — mimics the scheduler (`OLLAMA_SCHED_SPREAD=false`):
   single GPU if its *pessimistic* need fits (ollama prices KV at f16
   and counts CPU-mapped bytes for the decision); else layers spread
   ∝ free VRAM; else the remainder offloads to RAM.
 
 Verified errors on this machine: llama3.1:8b −4.6% @8k, −1.5% @128k
-(split), qwen4-256k:35b-a3b +2.0% (split, 13 GiB PLE in RAM),
+(split), qwen4-256k:35b-a3b −2.7% (split, 13 GiB PLE in RAM),
+gemma4:e2b +22% (multimodal + draft-MTP — note `/api/ps` under-reports
+its `size_vram` ~10×, so verify falls back to the nvidia-smi delta),
 qwen3.5:4b −12% (hybrid), smollm2:135m −0.11 GiB abs.
 
 ## Not-downloaded models

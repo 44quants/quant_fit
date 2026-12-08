@@ -65,16 +65,28 @@ ollama 0.40.21:
   + 0.28 GiB CPU_Mapped stub in RAM.
 - **CPU-mapped weights**: ollama keeps `per_layer_token_embd` tensors
   (PLE tables, e.g. qwen4exp's 13.1 GiB) in host RAM even at "100% GPU"
-  — NOT MoE experts (those all go to VRAM; measured). Needs the GGUF
-  tensor table — `gguf.parse_header(want_tensors=True)`; fetch is gated
-  on `expert_count`/`.ple.` keys so normal models stay at ~2MB.
+  — NOT MoE experts (those all go to VRAM; measured). Full-PLE archs
+  (gemma4, detected via `per_layer_model_proj` tensor) also CPU-map
+  `token_embd`. Needs the GGUF tensor table —
+  `gguf.parse_header(want_tensors=True)`; fetch is gated on
+  `expert_count`/`per_layer` keys so normal models stay at ~2MB.
+- **auxiliary blobs**: manifests can carry `projector` (mmproj
+  vision/audio, e.g. gemma4 0.92 GiB, qwen4-256k 0.84 GiB) and `draft`
+  (speculative MTP) layers — they load eagerly on GPU at startup and
+  get their own compute buffers (~0.2 GiB → `AUX_BUFFER_GIB`). Counted
+  as the `aux` segment; NOT layer-split (rides the freest GPU).
+- **`/api/ps` lies on multi-blob archs**: gemma4 reports size_vram ≈
+  only the draft model (~0.3 GiB) while real use is ~3.2 GiB. verify
+  compares against the nvidia-smi delta and falls back to it when ps
+  under-reports >40% — the delta includes some desktop noise.
 - **split decision**: ollama predicts pessimistically — full weight
   bytes (CPU-mapped included) + KV at **f16** + compute; single GPU if
   that + 0.45 GiB ≤ free, else spread ∝ free VRAM, else CPU-offload the
   remainder. (`decision_need` in plan().)
 
-Verified: llama3.1:8b −4.6%@8k / −1.5%@128k-split, qwen4exp +2.0%,
-multi-model −4/−12%, smollm2 −0.11 GiB abs, CPU offload path ok.
+Verified: llama3.1:8b −4.6%@8k / −1.5%@128k-split, qwen4exp −2.7%,
+gemma4 +22% (multi-blob), multi-model −4/−12%, smollm2 −0.11 GiB abs,
+CPU offload path ok.
 
 ## Conventions / gotchas
 

@@ -58,10 +58,11 @@ GGML_TYPE = {
     39: (32, 17),                              # MXFP4
 }
 
-# Tensors ollama leaves CPU-mapped even at 100% GPU offload — observed on
-# qwen4exp: per_layer_token_embd (13.1 GiB PLE lookup table) lands in host
-# RAM while every expert FFN tensor stays on the GPUs.
-_CPUMAP_RE = re.compile(r"per_layer_token_embd")
+# Tensors ollama leaves CPU-mapped even at 100% GPU offload — observed:
+# qwen4exp maps per_layer_token_embd (13.1 GiB PLE table); gemma4 (full PLE
+# arch — has per_layer_model_proj) additionally CPU-maps token_embd itself
+# (315 MiB). Verified byte-for-byte against load_tensors journal lines.
+_CPUMAP_RE = re.compile(r"per_layer_token_embd|per_layer_model_proj|per_layer_proj_norm")
 
 
 def _rd(fmt: str, buf: bytes, off: int):
@@ -97,7 +98,15 @@ def cpu_mapped_bytes(tensors: list[dict] | None) -> int:
     """Weight bytes ollama keeps in host RAM even at full GPU offload."""
     if not tensors:
         return 0
-    return sum(t["bytes"] for t in tensors if _CPUMAP_RE.search(t["name"]))
+    # gemma-style full-PLE: per_layer_model_proj exists → token_embd too
+    full_ple = any(t["name"] == "per_layer_model_proj.weight"
+                   for t in tensors)
+    total = 0
+    for t in tensors:
+        n = t["name"]
+        if _CPUMAP_RE.search(n) or (full_ple and n == "token_embd.weight"):
+            total += t["bytes"]
+    return total
 
 
 def parse_header(buf: bytes, want_all: bool = False,
@@ -184,8 +193,9 @@ def parse_header(buf: bytes, want_all: bool = False,
     return out
 
 
-def local_blob_path(name: str, tag: str, models_dir: str) -> str | None:
-    """model blob path under an ollama models dir (v1 + v2 manifest stores)."""
+def local_manifest_layers(name: str, tag: str,
+                          models_dir: str) -> list[dict]:
+    """Parsed 'layers' array from the model's manifest (v1 + v2 stores)."""
     ns, _, base = name.partition("/")
     if not base:
         ns, base = "library", name
@@ -201,16 +211,30 @@ def local_blob_path(name: str, tag: str, models_dir: str) -> str | None:
         except (OSError, json.JSONDecodeError):
             continue
         layers = man.get("layers", [])
-        model = [l for l in layers if "model" in l.get("mediaType", "")]
-        pick = (model or layers)
-        if not pick:
-            continue
-        blob = max(pick, key=lambda l: l.get("size", 0))
-        digest = blob.get("digest", "").replace(":", "-")
-        bp = Path(models_dir) / "blobs" / digest
-        if bp.exists():
-            return str(bp)
-    return None
+        if layers:
+            return layers
+    return []
+
+
+def extra_blob_bytes(layers: list[dict]) -> int:
+    """Non-model blobs that still load onto the GPU at startup —
+    mmproj (vision/audio 'projector') and speculative 'draft' models."""
+    return sum(l.get("size", 0) for l in layers
+               if any(t in l.get("mediaType", "")
+                      for t in ("projector", "draft")))
+
+
+def local_blob_path(name: str, tag: str, models_dir: str) -> str | None:
+    """model blob path under an ollama models dir (v1 + v2 manifest stores)."""
+    layers = local_manifest_layers(name, tag, models_dir)
+    if not layers:
+        return None
+    model = [l for l in layers if "model" in l.get("mediaType", "")]
+    pick = (model or layers)
+    blob = max(pick, key=lambda l: l.get("size", 0))
+    digest = blob.get("digest", "").replace(":", "-")
+    bp = Path(models_dir) / "blobs" / digest
+    return str(bp) if bp.exists() else None
 
 
 def read_local_meta(path: str, want_tensors: bool = False) -> dict[str, Any]:
@@ -250,6 +274,7 @@ def manifest_layers(name: str, tag: str,
     b = max(blobs, key=lambda l: l.get("size", 0))
     return {"digest": b["digest"], "size": b.get("size", 0),
             "ns": ns, "base": base,
+            "extra_bytes": extra_blob_bytes(man.get("layers", [])),
             "all_layers": [l.get("size", 0) for l in man.get("layers", [])]}
 
 
@@ -277,7 +302,8 @@ def fetch_remote_meta(name: str, tag: str,
                 on_note(f"gguf header truncated at {want}MiB — refetching bigger")
         # MoE/PLE? then we also want the tensor table — some tensors
         # (per-layer embeddings, experts) get CPU-mapped by the scheduler
-        want_t = any(k.endswith("expert_count") or ".ple." in k for k in meta)
+        want_t = any(k.endswith("expert_count") or "per_layer" in k
+                     for k in meta)
         if want_t:
             if on_note:
                 on_note("MoE/PLE model — fetching tensor table for CPU-map sizing")
@@ -298,7 +324,7 @@ def fetch_remote_meta(name: str, tag: str,
 
 
 def meta_to_arch(meta: dict[str, Any], weights_gb: float,
-                 name: str) -> dict[str, Any]:
+                 name: str, extra_gb: float = 0.0) -> dict[str, Any]:
     """Raw gguf kv dict → the fields sizing.ModelReq consumes."""
     def k(suffix, default=None):
         for key, v in meta.items():
@@ -352,6 +378,10 @@ def meta_to_arch(meta: dict[str, Any], weights_gb: float,
         # exact weight bytes beat the blob size (excludes tokenizer/mmproj
         # blobs that /api/tags and the manifest size lump in)
         weights_gb = sum(t["bytes"] for t in tensors) / GiB
+    else:
+        # /api/tags size lumps projector+draft blobs in — they're counted
+        # separately in extra_gb, so don't double them up.
+        weights_gb = max(0.0, weights_gb - extra_gb)
     return {
         "name": name,
         "arch": arch,
@@ -371,6 +401,7 @@ def meta_to_arch(meta: dict[str, Any], weights_gb: float,
         "shared_kv_layers": _num(k("attention.shared_kv_layers")),
         "expert_count": _num(k("expert_count")),
         "cpu_weights_gb": cpu_mapped_bytes(tensors) / GiB,
+        "extra_gb": extra_gb,
         "weights_gb": weights_gb,
     }
 

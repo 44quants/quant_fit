@@ -52,6 +52,7 @@ ROTATION_MIB = 2.5
 OUTPUT_HOST_MIB = 0.5
 HOST_COMPUTE_SHARE = 0.38                    # host compute ≈ 38% of Σ device
 CPU_MAPPED_GIB = 0.28                        # mmap'd model stub always in RAM
+AUX_BUFFER_GIB = 0.2                         # draft/mmproj own compute+KV buffers
 SCHED_MIN_HEADROOM_GIB = 0.45                # ollama's per-GPU "minimum" margin
 
 
@@ -80,6 +81,7 @@ class ModelReq:
     quant: str = ""
     params: int = 0
     cpu_weights_gb: float = 0.0     # weight bytes ollama CPU-maps (PLE tables)
+    extra_gb: float = 0.0           # mmproj vision/audio + draft-MTP blobs
     downloaded: bool = True
     download_gb: float = 0.0
 
@@ -109,7 +111,7 @@ def host_compute_gb(m: ModelReq) -> float:
 
 
 def total_gb(m: ModelReq) -> float:
-    return (m.weights_gb + kv_cache_gb(m) + m.ssm_state_gb
+    return (m.weights_gb + m.extra_gb + kv_cache_gb(m) + m.ssm_state_gb
             + device_compute_gb(m) + ROTATION_MIB / 1024)
 
 
@@ -145,6 +147,8 @@ def _gpu_weights(m: ModelReq) -> float:
 
 def _place_full(m: ModelReq, slot: Slot) -> None:
     _add(slot, m.name, "weights", _gpu_weights(m))
+    _add(slot, m.name, "aux",
+         m.extra_gb + (AUX_BUFFER_GIB if m.extra_gb > 0.01 else 0))
     _add(slot, m.name, "kv", kv_cache_gb(m))
     _add(slot, m.name, "state", m.ssm_state_gb)
     _add(slot, m.name, "compute", device_compute_gb(m) + ROTATION_MIB / 1024)
@@ -163,6 +167,10 @@ def _place_spread(m: ModelReq, gslots: list[Slot], frac: float) -> None:
         _add(s, m.name, "weights", w * share)
         _add(s, m.name, "kv", k * share)
         _add(s, m.name, "compute", c)
+    # mmproj/draft blobs aren't layer-split — they ride the main GPU
+    if m.extra_gb > 0.01 and frac > 0:
+        _add(max(gslots, key=lambda s: s.free_gb), m.name, "aux",
+             m.extra_gb + AUX_BUFFER_GIB)
 
 
 def plan(models: list[ModelReq], hw: Hardware,
@@ -190,7 +198,7 @@ def plan(models: list[ModelReq], hw: Hardware,
         # priced at f16 regardless of OLLAMA_KV_CACHE_TYPE. Verified:
         # qwen4exp@8k splits across both 3090s although only 21.5 GiB lands
         # on metal; llama3.1@128k-q8 splits because predicted f16 KV ~17 GiB.
-        decision_need = (_gpu_weights(m) + m.cpu_weights_gb
+        decision_need = (_gpu_weights(m) + m.cpu_weights_gb + m.extra_gb
                          + kv_cache_gb(m, kv_type="f16")
                          + m.ssm_state_gb + device_compute_gb(m)
                          + ROTATION_MIB / 1024)
@@ -234,8 +242,13 @@ def plan(models: list[ModelReq], hw: Hardware,
                 warnings.append(
                     f"{m.cpu_weights_gb:.1f} GiB of weights stay CPU-mapped "
                     "in RAM (PLE/expert side-tables)")
+            if m.extra_gb > 0.01:
+                warnings.append(
+                    f"{m.extra_gb:.1f} GiB of projector/draft weights load "
+                    "eagerly on GPU (multimodal/speculative)")
         else:
             _add(ram, m.name, "weights", m.weights_gb)
+            _add(ram, m.name, "aux", m.extra_gb)
             _add(ram, m.name, "kv", kv_cache_gb(m))
             _add(ram, m.name, "state", m.ssm_state_gb)
             placement = "cpu only (no GPU detected)"
@@ -245,6 +258,7 @@ def plan(models: list[ModelReq], hw: Hardware,
             "parallel": m.parallel,
             "weights_gb": round(m.weights_gb, 2),
             "cpu_weights_gb": round(m.cpu_weights_gb, 2),
+            "extra_gb": round(m.extra_gb, 2),
             "kv_gb": round(kv_cache_gb(m), 2),
             "state_gb": round(m.ssm_state_gb, 2),
             "compute_gb": round(device_compute_gb(m) + ROTATION_MIB / 1024, 2),
