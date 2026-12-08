@@ -59,7 +59,13 @@ Stale caches predate fields — delete the dir if results look off.
   layers — small KV is correct, not a bug.
 - qwen4exp-type models: a multi-GiB `per_layer_token_embd` table sits in
   RAM by design ("experts"/cpu-mapped segment) — VRAM ≪ blob size is
-  correct.
+  correct. gemma4 (full PLE) additionally CPU-maps `token_embd`.
+- Multimodal/speculative tags carry `projector`/`draft` manifest layers
+  that load eagerly on GPU (`aux` segment, ~+0.2 GiB buffers).
+- `/api/ps` can under-report `size_vram` badly on multi-blob archs
+  (gemma4 shows ~0.3 GiB vs ~3.2 GiB real) — verify detects the
+  divergence and scores against the nvidia-smi delta instead; look for
+  the "scored vs nvidia-smi" note.
 - Ollama splits across GPUs on a pessimistic estimate (f16-priced KV,
   CPU-mapped bytes included) — a "split gpu0+gpu1" plan for a model that
   looks like it fits one card is the scheduler's real behaviour.
