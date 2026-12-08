@@ -961,7 +961,7 @@ function renderLive() {
     + `<span class="sd-ctx">${esc(m.processor || '')}</span>`
     + `<span class="sd-place ok">${fmtSize(m.vram_gb)} vram</span></div>`).join('');
   foot.innerHTML = `
-    <div class="verdict ok"><span class="v-dot"></span><span>● LIVE — real ollama state</span></div>
+    <div class="verdict ok"><span class="v-dot"></span><span>LIVE — real ollama state</span></div>
     <div class="sysd">${rows}
       <div class="sd-res">vram <b>${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)} GiB</span></b>
         · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)} GiB</span></b></div>

@@ -207,20 +207,20 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
 
   // ---------------- disk / models store chip (top right zone)
   const diskX = 706, diskY = 60;
-  const diskW = Math.min(330, 940 - diskX - 14), diskH = 72;
+  const diskW = Math.min(330, 940 - diskX - 14), diskH = 96;
   const disk = el('g', { transform: `translate(${diskX},${diskY})` }, board);
   clickable(disk, { kind: 'disk' });
   el('rect', { x: 0, y: 0, width: diskW, height: diskH, rx: 8, class: 'dev-frame' }, disk);
-  el('rect', { x: 10, y: 12, width: 30, height: 48, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, disk);
-  el('circle', { cx: 25, cy: 36, r: 9, fill: 'none', stroke: '#39435a' }, disk);
-  el('circle', { cx: 25, cy: 36, r: 2.5, fill: '#39435a' }, disk);
-  txt(disk, 52, 26, 'MODEL STORE', 'mch-title');
-  txt(disk, 52, 44, hw.ollama_models_dir || '~/.ollama', 'mch-cap');
+  el('rect', { x: 10, y: 20, width: 30, height: 56, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, disk);
+  el('circle', { cx: 25, cy: 48, r: 9, fill: 'none', stroke: '#39435a' }, disk);
+  el('circle', { cx: 25, cy: 48, r: 2.5, fill: '#39435a' }, disk);
+  txt(disk, 52, 28, 'MODEL STORE', 'mch-title');
+  txt(disk, 52, 47, hw.ollama_models_dir || '~/.ollama', 'mch-cap');
   const diskPct = hw.disk_total_gb ? 100 * (hw.disk_total_gb - hw.disk_free_gb) / hw.disk_total_gb : 0;
-  el('rect', { x: 52, y: 52, width: diskW - 64, height: 7, rx: 3.5, class: 'bar-track' }, disk);
-  el('rect', { x: 52, y: 52, width: (diskW - 64) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
+  el('rect', { x: 52, y: 66, width: diskW - 64, height: 7, rx: 3.5, class: 'bar-track' }, disk);
+  el('rect', { x: 52, y: 66, width: (diskW - 64) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
                fill: diskPct > 90 ? 'var(--red)' : 'var(--dim)' }, disk);
-  txt(disk, 52, 50 + 20, `${fmtSize(hw.disk_free_gb)} free`, 'mch-cap');
+  txt(disk, 52, 87, `${fmtSize(hw.disk_free_gb)} free`, 'mch-cap');
 
   // pending downloads note
   const pulling = opts.pulling || {};
