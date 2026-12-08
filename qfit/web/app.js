@@ -789,7 +789,7 @@ function renderMachine() {
 // ------------------------------------------------------------------ verify
 async function startVerify() {
   if (!S.loadout.length) return;
-  S.verifying = true; S.verifyLog = [];
+  S.verifying = true; S.verifyLog = []; S.verifyDoneTs = 0; S.verifyDoneErr = null;
   renderLoadout();
   try {
     await api('/api/verify', { method: 'POST',
@@ -803,9 +803,7 @@ async function startVerify() {
 
 async function renderVerifyView(root) {
   root.innerHTML = `<div class="verify-wrap">
-    <div class="vlive hidden" id="vlive">
-      <h2>live</h2><div class="vlive-log" id="vlive-log"></div>
-    </div>
+    <div class="vlive hidden" id="vlive"></div>
     <div class="vgrid" id="vlist"></div>
   </div>`;
   const d = await api('/api/verifications');
@@ -934,17 +932,56 @@ async function pollVerifyStatus() {
   try {
     const s = await api('/api/verify/status');
     S.verifying = !!s.running;
-    if (s.running || S.verifyLog.length) {
-      const vl = $('#vlive');
-      if (vl) {
-        vl.classList.remove('hidden');
-        const log = $('#vlive-log');
-        log.innerHTML = S.verifyLog.map(l =>
-          `<div class="le"><span class="lk">${esc(l.ev)}</span> ${esc(l.model)} ${esc(l.msg)}</div>`).join('');
-        log.scrollTop = log.scrollHeight;
-      }
+    const vl = $('#vlive');
+    if (!vl) return;
+    const recentDone = S.verifyDoneTs && Date.now() - S.verifyDoneTs < 6000;
+    if (!S.verifying && !recentDone) {
+      vl.classList.add('hidden');
+      S.verifyLog = [];
+      return;
     }
+    vl.classList.remove('hidden');
+    renderVLive(vl, s);
   } catch (e) {}
+}
+
+function renderVLive(vl, s) {
+  const models = (s.plan?.models || []).map(m => m.name);
+  const st = {};
+  for (const e of S.verifyLog) {
+    if (!e.model) continue;
+    if (e.ev === 'pull') st[e.model] = { ph: 'pull', pct: e.data?.pct, msg: e.msg };
+    else if (e.ev === 'load' && /unload/i.test(e.msg || '')) st[e.model] = st[e.model] || { ph: 'done' };
+    else if (e.ev === 'load') st[e.model] = { ph: 'load', msg: e.msg };
+    else if (e.ev === 'measure') st[e.model] = { ph: 'done', msg: e.msg };
+    else if (e.ev === 'error') st[e.model] = { ph: 'error', msg: e.msg };
+  }
+  const row = (n) => {
+    const t = st[n] || { ph: 'queued' };
+    const nm = n.split(':')[0];
+    if (t.ph === 'pull') return `<div class="vrow"><span class="vri">↓</span><span class="vrn">${esc(nm)}</span>
+      <span class="vrp"><span class="vbar"><i style="width:${t.pct || 0}%"></i></span><span class="mono">${t.pct ?? ''}%</span></span></div>`;
+    if (t.ph === 'load') return `<div class="vrow"><span class="vri spin">◐</span><span class="vrn">${esc(nm)}</span>
+      <span class="vrp dim">${esc(t.msg || 'loading…')}</span></div>`;
+    if (t.ph === 'done') return `<div class="vrow"><span class="vri ok">✓</span><span class="vrn">${esc(nm)}</span>
+      <span class="vrp ok">${esc(t.msg || 'measured')}</span></div>`;
+    if (t.ph === 'error') return `<div class="vrow"><span class="vri err">✗</span><span class="vrn">${esc(nm)}</span>
+      <span class="vrp err">${esc(t.msg || 'error')}</span></div>`;
+    return `<div class="vrow"><span class="vri dim">·</span><span class="vrn dim">${esc(nm)}</span>
+      <span class="vrp dim">queued</span></div>`;
+  };
+  const tail = S.verifyLog.slice(-3).map(l =>
+    `<div class="le"><span class="lk">${esc(l.ev)}</span> ${esc(l.model || '')} ${esc(l.msg || '')}</div>`).join('');
+  vl.innerHTML = `<div class="vl-head">
+      <span class="vl-dot ${S.verifying ? 'pulse' : 'done'}"></span>
+      <b>${S.verifying ? 'LIVE' : 'DONE'}</b>
+      <span class="dim">${S.verifying
+        ? (s.plan?.models ? `testing ${models.length} model${models.length > 1 ? 's' : ''} on hardware` : 'starting…')
+        : (S.verifyDoneErr ? 'run failed — ' + esc(S.verifyDoneErr) : 'verification complete')}</span>
+      ${S.verifying ? '<span class="vl-dots"><i>.</i><i>.</i><i>.</i></span>' : ''}
+    </div>
+    <div class="vl-models">${models.map(row).join('')}</div>
+    ${tail ? `<div class="vlive-log">${tail}</div>` : ''}`;
 }
 
 // ------------------------------------------------------------------ views
@@ -1007,13 +1044,17 @@ function connectSse() {
       if (S.tab === 'installed') renderPalette();
       renderLoadout(); renderMachine();
     } else if (ev.kind === 'verify') {
+      S.verifyDoneTs = 0;
       S.verifyLog.push(ev);
       if (S.verifyLog.length > 400) S.verifyLog.shift();
       pollVerifyStatus();
     } else if (ev.kind === 'verify_done') {
       S.verifying = false;
+      S.verifyDoneTs = Date.now();
+      S.verifyDoneErr = ev.error || null;
       if ((location.hash || '#/').startsWith('#/verify')) route();
       pollVerifyStatus();
+      setTimeout(pollVerifyStatus, 6500);   // let the DONE state fade
     }
   };
   es.onerror = () => setTimeout(connectSse, 4000);
