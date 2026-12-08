@@ -315,7 +315,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   padding: 2px 0; line-height: 1.45; }
 .lm-note.warn { color: var(--yellow); }
 
-.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 10px; }
+.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 10px; align-items: start; }
 .vcard { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r);
   padding: 12px 14px; transition: border-color .15s; }
 .vcard:hover { border-color: var(--line2); }
@@ -338,3 +338,29 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vblank img { width: 130px; opacity: .14; filter: grayscale(30%); margin-bottom: 6px; }
 .vblank .blank-title { font-weight: 600; font-size: 13px; }
 .vblank .dim { font-size: 11.5px; }
+
+/* ---------- verify: plan-vs-real meters ---------- */
+.vgrid { align-items: start; }
+.vr-model { padding: 10px 0 6px; }
+.vr-model + .vr-model { border-top: 1px solid var(--line); }
+.vr-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 6px; }
+.vr-name { font-family: var(--mono); font-size: 12px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
+.vmeter { margin: 8px 0; }
+.vm-head { display: flex; align-items: baseline; gap: 8px; font-size: 11px;
+  font-family: var(--mono); margin-bottom: 4px; }
+.vm-label { font-weight: 700; letter-spacing: .06em; color: var(--dim); width: 40px; }
+.vm-head .dim { flex: 1; }
+.vm-err { font-weight: 700; min-width: 48px; text-align: right; }
+.mtrack { position: relative; height: 16px; border-radius: 5px;
+  background: rgba(255,255,255,.025); }
+.mpred { position: absolute; left: 0; top: 0; height: 100%;
+  border: 1px dashed var(--accent); border-radius: 5px; opacity: .85;
+  box-sizing: border-box; }
+.mact { position: absolute; left: 1px; top: 4px; height: 8px;
+  background: linear-gradient(90deg, var(--accent), #a78bfa);
+  border-radius: 4px; box-shadow: 0 0 6px rgba(94,234,212,.35); }
+.vr-foot { font-size: 10px; font-family: var(--mono); margin-top: 4px; }
+.vr-note { font-size: 10.5px; font-family: var(--mono); color: var(--dim);
+  margin-top: 5px; padding: 5px 8px; background: rgba(255,255,255,.02);
+  border-left: 2px solid var(--line2); border-radius: 3px; }

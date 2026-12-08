@@ -791,31 +791,7 @@ async function renderVerifyView(root) {
       card.classList.toggle('open'));
     card.querySelector('.v-sub').addEventListener('click', () =>
       card.classList.toggle('open'));
-    const rows = models.map(r => {
-      const a = r.actual || {}, p = r.predicted || {};
-      const err = r.error_pct, rerr = r.ram_error_pct;
-      const cls = e => e == null ? '' : Math.abs(e) < 8 ? 'delta-ok' : Math.abs(e) < 20 ? 'delta-warn' : 'delta-bad';
-      const gpuD = Object.entries(a.gpu_delta || {}).map(([i, g]) => `gpu${i} +${g}`).join(' ');
-      const note = [r.note, r.error].filter(Boolean).join(' — ');
-      return `<tr>
-        <td class="mono" data-tip="${esc(r.name)}">${esc(r.name.split(':')[0])}<span class="dim">:${esc(r.name.split(':')[1] || '')}</span></td>
-        <td class="num">${r.ctx ? fmtCtx(r.ctx) : ''}</td>
-        <td class="num">${p.vram_gb ?? '?'}</td>
-        <td class="num">${a.vram_gb ?? '—'}</td>
-        <td class="num ${cls(err)}">${err != null ? (err > 0 ? '+' : '') + err + '%' : '—'}</td>
-        <td class="num">${p.ram_gb ?? '?'}</td>
-        <td class="num">${a.ram_gb ?? '—'}</td>
-        <td class="num ${cls(rerr)}">${rerr != null ? (rerr > 0 ? '+' : '') + rerr + '%' : '—'}</td>
-        <td class="mono" style="font-size:11px">${esc(a.processor || '')}</td>
-        <td class="dim" style="font-size:10.5px">${esc(gpuD)}${note ? `<div class="dim">${esc(note)}</div>` : ''}</td>
-      </tr>`;
-    }).join('');
-    det.innerHTML = `<table><thead><tr>
-      <th>model</th><th class="num">ctx</th>
-      <th class="num">vram GiB</th><th class="num">actual</th><th class="num">err</th>
-      <th class="num">ram GiB</th><th class="num">actual</th><th class="num">err</th>
-      <th>processor</th><th>gpu Δ / notes</th>
-      </tr></thead><tbody>${rows}</tbody></table>`;
+    det.innerHTML = models.map(vrModel).join('');
     box.appendChild(card);
   }
   if (!(d.items || []).length)
@@ -824,6 +800,50 @@ async function renderVerifyView(root) {
       <div class="blank-title">no verifications yet</div>
       <div class="dim">build a loadout and hit ⚡ test on hardware</div></div>`;
   pollVerifyStatus();
+}
+
+// predicted (dashed outline) vs actual (solid fill) — over-prediction
+// shows a gap inside the outline, under-prediction spills past it.
+function vrMeter(label, pred, act, err, tip, errCls) {
+  if (pred == null && act == null) return '';
+  const max = Math.max(pred || 0, act || 0, 0.01);
+  const pw = Math.min(100, 100 * (pred || 0) / max);
+  const aw = Math.min(100, 100 * (act || 0) / max);
+  const cls = errCls !== undefined ? errCls
+    : err == null ? '' : Math.abs(err) < 8 ? 'delta-ok'
+    : Math.abs(err) < 20 ? 'delta-warn' : 'delta-bad';
+  return `<div class="vmeter" ${tip ? `data-tip="${esc(tip)}"` : ''}>
+    <div class="vm-head">
+      <span class="vm-label">${label}</span>
+      <span class="dim">plan ${pred != null ? fmtGB(pred) : '?'} → real ${act != null ? fmtGB(act) : '—'}</span>
+      <span class="vm-err ${cls}">${err != null ? (err > 0 ? '+' : '') + err + '%' : '—'}</span>
+    </div>
+    <div class="mtrack">
+      <i class="mpred" style="width:${pw}%"></i>
+      <i class="mact" style="width:${aw}%"></i>
+    </div></div>`;
+}
+
+function vrModel(r) {
+  const a = r.actual || {}, p = r.predicted || {};
+  const gpuD = Object.entries(a.gpu_delta || {})
+    .map(([i, g]) => `gpu${i} +${g}`).join(' · ');
+  const note = [r.note, r.error].filter(Boolean).join(' — ');
+  // a lazy-mmap RAM gap is expected semantics, not a bad prediction
+  const ramCls = note.includes('lazily') ? 'dim' : undefined;
+  return `<div class="vr-model">
+    <div class="vr-head">
+      <span class="vr-name" data-tip="${esc(r.name)}">${esc(r.name)}</span>
+      ${r.ctx ? `<span class="chip mini">ctx ${fmtCtx(r.ctx)}</span>` : ''}
+      ${a.processor ? `<span class="chip mini">${esc(a.processor)}</span>` : ''}
+    </div>
+    ${vrMeter('VRAM', p.vram_gb, a.vram_gb, r.error_pct,
+              'video memory — plan vs measured (nvidia-smi/ps)')}
+    ${vrMeter('RAM', p.ram_gb, a.ram_gb, r.ram_error_pct,
+              'host memory — CPU-mapped reservations vs resident RSS', ramCls)}
+    ${gpuD ? `<div class="vr-foot dim">${esc(gpuD)}</div>` : ''}
+    ${note ? `<div class="vr-note" data-tip="${esc(note)}">ℹ ${esc(note)}</div>` : ''}
+  </div>`;
 }
 
 async function pollVerifyStatus() {
