@@ -444,3 +444,21 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   border: 1px solid var(--line); background: transparent; color: var(--dim); }
 .pal-sort .srt.on { color: var(--accent); border-color: rgba(94,234,212,.35); }
 .pal-sort .srt:hover { border-color: var(--accent); color: var(--accent); }
+/* system-state digest in the loadout footer */
+.sysd { margin: 7px 0 9px; padding: 8px 9px; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; font-size: 10.5px; }
+.sd-row { display: flex; justify-content: space-between; gap: 8px;
+  font-family: var(--mono); padding: 1.5px 0; }
+.sd-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; max-width: 62%; }
+.sd-place.ok { color: #4ade80; } .sd-place.warn { color: var(--orange); }
+.sd-place.bad { color: #f87171; }
+.sd-res { font-family: var(--mono); color: var(--dim); margin-top: 5px;
+  padding-top: 6px; border-top: 1px solid var(--line); }
+.sd-res b { font-weight: 600; } .sd-res b .dim { font-weight: 400; }
+.sd-res b.ok { color: #4ade80; } .sd-res b.warn { color: var(--orange); }
+.sd-res b.bad { color: #f87171; }
+.sd-line { margin-top: 4px; }
+.sd-line.ok { color: #4ade80; } .sd-line.warn { color: var(--orange); }
+.sd-line.bad { color: #f87171; } .sd-line.acc { color: var(--accent); }
+.sd-line.dim { color: var(--dim); }

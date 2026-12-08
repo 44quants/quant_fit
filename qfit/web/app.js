@@ -12,7 +12,7 @@ const S = window.QFIT = {
   colors: {},             // model -> hex
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
-  verifying: false, verifyLog: [], verifyArm: 0,
+  verifying: false, verifyLog: [], verifyArm: 0, verifs: [],
   serverKv: 'q8_0', ctxCap: 0, ctxDefault: 8192,
 };
 
@@ -730,6 +730,51 @@ function parseCtx(s) {
   return Math.round(parseFloat(m[1]) * (m[2] === 'm' ? 1048576 : m[2] === 'k' ? 1024 : 1));
 }
 
+// colorful digest of the whole-machine state — placement, resources,
+// whether this exact config was verified on hardware, what to do next
+function sysDigest(v) {
+  if (!S.loadout.length) return '';
+  const rows = (v?.models || []).map(m => {
+    const s = placeScore(m);
+    const cls = s >= 300 ? 'ok' : s >= 200 ? 'warn' : 'bad';
+    return `<div class="sd-row"><span class="sd-name" data-tip="${esc(m.name)}">${esc(m.name.split(':')[0])}</span>`
+      + `<span class="sd-place ${cls}">${esc(m.placement || '?')}</span></div>`;
+  }).join('');
+  const gs = (v?.slots || []).filter(s => s.kind === 'gpu');
+  const ram = (v?.slots || []).find(s => s.kind === 'ram');
+  const vu = gs.reduce((a, s) => a + s.used_gb + s.system_gb, 0);
+  const vc = gs.reduce((a, s) => a + s.capacity_gb, 0);
+  const ru = ram ? ram.used_gb + ram.system_gb : 0;
+  const rc = ram ? ram.capacity_gb : 0;
+  const pcls = (u, c) => u > c ? 'bad' : c && u / c > .85 ? 'warn' : 'ok';
+  const res = `<div class="sd-res">vram <b class="${pcls(vu, vc)}">${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)}</span></b>`
+    + ` · ram <b class="${pcls(ru, rc)}">${ru.toFixed(1)}<span class="dim">/${rc.toFixed(1)}</span></b> GiB</div>`;
+  const lines = [];
+  // verified on hardware? same model set + same resolved ctx in a past run
+  const cur = (v?.models || []).map(m => `${m.name}@${m.ctx}`).sort().join(',');
+  const ver = S.verifs.find(x => {
+    const models = x.plan?.models || x.plan?.plan?.models || [];   // {specs,plan} wrap
+    const pm = models.map(m => `${m.name}@${m.ctx}`).sort().join(',');
+    return pm && pm === cur && (x.results?.models || []).some(m => m.error_pct != null);
+  });
+  lines.push(ver
+    ? `<div class="sd-line ok">✓ tested on hardware — #${ver.id}${ver.results?.avg_abs_error_pct != null ? ` · avg ±${ver.results.avg_abs_error_pct}%` : ''}</div>`
+    : `<div class="sd-line">○ not tested on hardware yet — ⚡ test measures the real footprint</div>`);
+  const freeV = gs.reduce((a, s) => a + Math.max(0, s.free_gb), 0);
+  const freeR = ram ? Math.max(0, ram.free_gb) : 0;
+  lines.push(`<div class="sd-line dim">headroom ≈ ${freeV.toFixed(0)} GiB vram · ${freeR.toFixed(0)} GiB ram${freeV > 3 ? ' — a small model still fits' : ''}</div>`);
+  for (const m of (v?.models || []).filter(m => placeScore(m) < 300)) {
+    const l = S.loadout.find(x => x.name === m.name);
+    lines.push(`<div class="sd-line warn">⚠ ${esc(m.name.split(':')[0])} not fully on GPU${l && l.offload < 1 ? ` — gpu layers pinned ${Math.round(l.offload * 100)}%` : ' — hit optimize or free VRAM'}</div>`);
+  }
+  const tuned = S.loadout.filter(l => l.ctx_auto);
+  if (tuned.length)
+    lines.push(`<div class="sd-line acc">⚡ ctx auto-tuned to fit: ${tuned.map(l => esc(l.name.split(':')[0])).join(', ')}</div>`);
+  if (ram && ru > rc)
+    lines.push(`<div class="sd-line bad">⛔ over RAM by ${(ru - rc).toFixed(1)} GiB</div>`);
+  return `<div class="sysd">${rows}${res}${lines.join('')}</div>`;
+}
+
 function renderLoadout() {
   const body = $('#loadout-body');
   if (!body) return;
@@ -761,6 +806,7 @@ function renderLoadout() {
       8000 - (Date.now() - S.verifyArm));
     foot.innerHTML = `
       <div class="verdict ${cls}"><span class="v-dot"></span><span>${esc(vt)}</span></div>
+      ${sysDigest(v)}
       <div class="foot-acts">
         <button class="primary ${armed ? 'arm' : ''}" id="btn-verify" ${S.loadout.length && !S.verifying ? '' : 'disabled'}
           ${pendingDl && !armed ? `data-tip="will download ≈${fmtSize(pendingDl)} before testing"` : ''}
@@ -1141,6 +1187,7 @@ function connectSse() {
       S.verifying = false;
       S.verifyDoneTs = Date.now();
       S.verifyDoneErr = ev.error || null;
+      loadVerifs().then(() => renderLoadout());
       if ((location.hash || '#/').startsWith('#/verify')) route();
       pollVerifyStatus();
       setTimeout(pollVerifyStatus, 6500);   // let the DONE state fade
@@ -1161,7 +1208,7 @@ async function boot() {
     history.replaceState(null, '', location.pathname + location.hash);
   }
   await loadHw();
-  await Promise.all([loadModels(), refreshPulls()]);
+  await Promise.all([loadModels(), refreshPulls(), loadVerifs()]);
   S.loadouts = (await api('/api/loadouts')).loadouts || [];
   window.addEventListener('hashchange', route);
   connectSse();
@@ -1170,6 +1217,10 @@ async function boot() {
   setInterval(async () => {
     try { await loadHw(); await loadModels(); } catch (e) {}
   }, 15000);
+}
+async function loadVerifs() {
+  try { S.verifs = (await api('/api/verifications')).items || []; }
+  catch (e) { S.verifs = []; }
 }
 async function loadLoadouts() {
   S.loadouts = (await api('/api/loadouts')).loadouts || [];
