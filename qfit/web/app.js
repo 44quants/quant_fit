@@ -1,6 +1,6 @@
 // QuantFit UI — model palette → machine → loadout → verify.
 // Dependency-free. Views: #/ (fit), #/verify.
-import { drawMachine, partFill, mix, fmtGB } from '/machine.js?v=72b43e9';
+import { drawMachine, partFill, mix, fmtGB, fmtSize } from '/machine.js?v=72b43e9';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
@@ -152,7 +152,7 @@ function modelCard(m, aliases = []) {
       ${m.loaded ? '<span class="chip warn">resident</span>' : ''}
       ${nInLoad > 1 ? `<span class="chip acc">×${nInLoad}</span>` : ''}
     </div>`;
-  const bits = [m.name, `${m.size_gb} GB`];
+  const bits = [m.name, fmtSize(m.size_gb)];
   if (m.quant) bits.push(m.quant);
   if (m.param_size) bits.push(m.param_size);
   if (aliases.length) bits.push('same weights as ' + aliases.join(', '));
@@ -587,7 +587,7 @@ function loadoutCard(l, planned) {
     <span class="lm-name" data-tip="${esc(l.name)}${planned ? ' → ' + esc(planned.placement || '') : ''}">${esc(l.name)}</span>
     ${l.ctx_auto ? `<span class="ctx-auto" data-tip="ctx auto-tuned to ${esc(fmtCtx(l.ctx))} (native ${esc(fmtCtx(planned?.ctx_native || 0))}) to fit GPU">⚡</span>` : ''}
     ${l.downloaded === false ? '<span class="chip pull" data-tip="not pulled yet — verify will download it">pull</span>' : ''}
-    <span class="lm-total"${planned && planned.count > 1 ? ` data-tip="shared load: ${planned.count} identical instances — one ollama runner, slots summed, weights counted once"` : ''}>${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
+    <span class="lm-total"${planned && planned.count > 1 ? ` data-tip="shared load: ${planned.count} identical instances — one ollama runner, slots summed, weights counted once"` : ''}>${total != null ? fmtSize(total) : '…'}</span>
     <span class="lm-chev">▶</span>
     <span class="lm-x" data-tip="remove">×</span>`;
   head.addEventListener('mouseenter', () => highlightModel(l.name));
@@ -722,13 +722,13 @@ function loadoutCard(l, planned) {
       const i = H('i');
       i.style.width = (100 * gb / planned.total_gb) + '%';
       i.style.background = partFill(color, part);
-      i.setAttribute('data-tip', `${part} ${fmtGB(gb)} GiB`);
+      i.setAttribute('data-tip', `${part} ${fmtSize(gb)}`);
       br.appendChild(i);
     }
     body.appendChild(br);
     const leg = H('div', 'lm-legend');
     leg.innerHTML = parts.filter(p => p[1] > 0.01)
-      .map(([p, g]) => `<span>${p} ${fmtGB(g)}</span>`).join('')
+      .map(([p, g]) => `<span>${p} ${fmtSize(g)}</span>`).join('')
       + `<span style="margin-left:auto;color:${'var(--accent)'}">${esc(planned.placement)}</span>`;
     body.appendChild(leg);
     const warns = planned.warnings || [];
@@ -747,7 +747,7 @@ function loadoutCard(l, planned) {
     if (pg && pg.status !== 'done' && pg.status !== 'error') {
       const w = H('div', 'lm-pending');
       w.innerHTML = `↓ ${esc(pullStatus(pg))}${pg.pct != null ? ` · ${pg.pct}%` : ''}`
-        + `${pg.total_gb > 0 ? ` · ${pg.done_gb}/${pg.total_gb} GiB` : ''}`
+        + `${pg.total_gb > 0 ? ` · ${fmtSize(pg.done_gb)} / ${fmtSize(pg.total_gb)}` : ''}`
         + `<div class="vbar"><i style="width:${pg.pct || 0}%"></i></div>`;
       body.appendChild(w);
     } else {
@@ -761,7 +761,6 @@ function loadoutCard(l, planned) {
 
 function fmtCtx(c) { return c >= 1024 ? (c / 1024).toFixed(c % 1024 ? 1 : 0) + 'k' : String(c); }
 const pullStatus = s => (s.status || 'pulling').replace(/ [0-9a-f]{8,}$/, '');
-function fmtSize(gb) { return gb >= 1 ? fmtGB(gb) + ' GiB' : Math.round(gb * 1024) + ' MiB'; }
 function parseCtx(s) {
   const m = String(s).trim().toLowerCase().match(/^([\d.]+)\s*([km])?$/);
   if (!m) return 0;
@@ -791,8 +790,8 @@ function sysDigest(v) {
   const ru = ram ? ram.used_gb + ram.system_gb : 0;
   const rc = ram ? ram.capacity_gb : 0;
   const pcls = (u, c) => u > c ? 'bad' : c && u / c > .85 ? 'warn' : 'ok';
-  const res = `<div class="sd-res">vram <b class="${pcls(vu, vc)}">${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)}</span></b>`
-    + ` · ram <b class="${pcls(ru, rc)}">${ru.toFixed(1)}<span class="dim">/${rc.toFixed(1)}</span></b> GiB</div>`;
+  const res = `<div class="sd-res">vram <b class="${pcls(vu, vc)}">${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)} GiB</span></b>`
+    + ` · ram <b class="${pcls(ru, rc)}">${ru.toFixed(1)}<span class="dim">/${rc.toFixed(1)} GiB</span></b></div>`;
   const lines = [];
   // verified on hardware? same model set + same resolved ctx in a past run
   const cur = (v?.models || []).map(m => `${m.name}@${m.ctx}`).sort().join(',');
@@ -901,7 +900,7 @@ function renderLive() {
       <span class="lm-dot" style="background:${color};color:${color}"></span>
       <span class="lm-name" data-tip="${esc(m.name)}">${esc(m.name)}</span>
       <span class="chip ok">live</span>
-      <span class="lm-total">${fmtGB(m.size_gb)} GiB</span>
+      <span class="lm-total">${fmtSize(m.size_gb)}</span>
       <span class="lm-x" data-tip="leave live without this model">×</span>`;
     head.addEventListener('mouseenter', () => highlightModel(m.name));
     head.addEventListener('mouseleave', () => highlightModel(null));
@@ -912,8 +911,8 @@ function renderLive() {
     const b = H('div', 'lm-body');
     const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
     b.innerHTML = `<div class="lm-live-rows">`
-      + `<div class="llr"><span>vram</span><b>${fmtGB(m.vram_gb)} GiB</b></div>`
-      + `<div class="llr"><span>ram</span><b>${fmtGB(ram)} GiB</b></div>`
+      + `<div class="llr"><span>vram</span><b>${fmtSize(m.vram_gb)}</b></div>`
+      + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
       + `<div class="llr"><span>processor</span><b>${esc(m.processor || '—')}</b></div>`
       + `<div class="llr"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
       + `</div>`;
@@ -927,12 +926,12 @@ function renderLive() {
   const rows = res.map(m =>
     `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(m.name.split(':')[0])}</span>`
     + `<span class="sd-ctx">${esc(m.processor || '')}</span>`
-    + `<span class="sd-place ok">${fmtGB(m.vram_gb)} vram</span></div>`).join('');
+    + `<span class="sd-place ok">${fmtSize(m.vram_gb)} vram</span></div>`).join('');
   foot.innerHTML = `
     <div class="verdict ok"><span class="v-dot"></span><span>● LIVE — real ollama state</span></div>
     <div class="sysd">${rows}
-      <div class="sd-res">vram <b>${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)}</span></b>
-        · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)}</span></b> GiB</div>
+      <div class="sd-res">vram <b>${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)} GiB</span></b>
+        · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)} GiB</span></b></div>
       <div class="sd-line dim">read-only — real nvidia-smi + ollama ps; any edit exits live</div>
     </div>
     <div class="foot-acts">
@@ -1096,7 +1095,7 @@ const npSeg = (name, part, gb, cap) => {
   const pt = name && part !== 'host' ? part : '';
   return `<div class="np-seg"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
     + `<span class="pt">${esc(pt)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
-    + `<span class="gb">${fmtGB(gb)}</span></div>`;
+    + `<span class="gb">${fmtSize(gb)}</span></div>`;
 };
 
 function nodePopContent(sel) {
@@ -1113,8 +1112,8 @@ function nodePopContent(sel) {
     const cap = s ? s.capacity_gb : hwg.vram_gb || 0;
     out.title = `GPU ${i} · ${esc(hwg.name || 'gpu')}`;
     out.body = npRow('bus', esc(hwg.bus_id || '—'), 'dim')
-      + npRow('vram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtGB(used)} / ${fmtGB(cap)}`)
-      + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtGB(hwg.used_gb)} used · ${fmtGB(hwg.free_gb)} free`, 'dim');
+      + npRow('vram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtSize(used)} / ${fmtSize(cap)}`)
+      + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtSize(hwg.used_gb)} used · ${fmtSize(hwg.free_gb)} free`, 'dim');
     const segs = (s?.segments || []);
     if (segs.length) {
       out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
@@ -1126,19 +1125,20 @@ function nodePopContent(sel) {
     const res = (S.ps || []);
     if (res.length)
       out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
-        + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtGB((m.size_vram || 0) / 1e9)} vram`, '')).join('');
+        + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtSize((m.size_vram || 0) / 1e9)} vram`, '')).join('');
     out.body += `<div class="np-sec">▸ ollama runtime</div>`
       + npRow('kv cache', esc(env.OLLAMA_KV_CACHE_TYPE || 'f16'))
       + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off')
-      + npRow('ctx cap', env.OLLAMA_CONTEXT_LENGTH || 'native');
+      + npRow('ctx cap', env.OLLAMA_CONTEXT_LENGTH
+          ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'native');
   } else if (sel.kind === 'ram') {
     const s = slot('ram');
     const cap = s ? s.capacity_gb : hw.ram_total_gb;
     const used = s ? s.used_gb + s.system_gb : hw.ram_used_gb;
     out.title = 'SYSTEM RAM';
-    out.body = npRow('ram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtGB(used)} / ${fmtGB(cap)}`)
-      + npRow('live', `<span class="dim">proc →</span> ${fmtGB(hw.ram_used_gb)} used`, 'dim')
-      + npRow('reserve', fmtGB(hw.reserve?.ram_gb || 0), 'dim');
+    out.body = npRow('ram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtSize(used)} / ${fmtSize(cap)}`)
+      + npRow('live', `<span class="dim">proc →</span> ${fmtSize(hw.ram_used_gb)} used`, 'dim')
+      + npRow('reserve', fmtSize(hw.reserve?.ram_gb || 0), 'dim');
     const segs = s?.segments || [];
     if (segs.length) {
       out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
@@ -1171,31 +1171,31 @@ function nodePopContent(sel) {
   } else if (sel.kind === 'disk') {
     const tot = hw.disk_total_gb || 0, free = hw.disk_free_gb || 0, used = tot - free;
     out.title = `MODEL STORE · ${esc(hw.ollama_models_dir || '~/.ollama')}`;
-    out.body = npRow('disk', `<span class="nb">${abar(used / Math.max(1, tot))}</span> ${fmtGB(used)} / ${fmtGB(tot)}`)
-      + npRow('free', `${fmtGB(free)} GiB`, used / tot > .9 ? 'bad' : 'ok');
+    out.body = npRow('disk', `<span class="nb">${abar(used / Math.max(1, tot))}</span> ${fmtSize(used)} / ${fmtSize(tot)}`)
+      + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok');
     const inst = [...(S.models || [])].sort((a, b) => b.size_gb - a.size_gb).slice(0, 10);
     if (inst.length) {
-      out.body += `<div class="np-sec">▸ installed — ${inst.length}${(S.models || []).length > 10 ? ` of ${S.models.length}` : ''} models · Σ ${fmtGB(S.models.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
-      for (const m of inst) out.body += npRow(esc(m.name.split(':')[0]), `${fmtGB(m.size_gb)} GiB`);
+      out.body += `<div class="np-sec">▸ installed — ${inst.length}${(S.models || []).length > 10 ? ` of ${S.models.length}` : ''} models · Σ ${fmtSize(S.models.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
+      for (const m of inst) out.body += npRow(esc(m.name.split(':')[0]), fmtSize(m.size_gb));
     }
     const pulling = Object.entries(S.pulls || {})
       .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pulling.length)
       out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
-        npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${v.done_gb}/${v.total_gb} GiB` : ''}`, 'warn')).join('');
+        npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSize(v.done_gb)} / ${fmtSize(v.total_gb)}` : ''}`, 'warn')).join('');
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
     out.body = `<div class="np-sec">▸ rails</div>`
       + npRow('accelerators', `${nGpu}× ${esc((hw.gpus?.[0]?.name || 'gpu').replace(/NVIDIA GeForce /, ''))}`)
       + npRow('host silicon', `${hw.cpu_cores || '?'}c ${esc((hw.cpu_name || '').split(' ').pop() || 'cpu')}`)
-      + npRow('est draw', `<span class="dim">~${nGpu * 350 + 175}W peak · no sensor — nvidia-smi power n/a</span>`, 'dim')
+      + npRow('est draw', `~${nGpu * 350 + 175}W peak · no sensor — nvidia-smi power n/a`, 'dim wrap')
       + `<div class="np-sec">▸ status leds</div>`
       + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off')
       + npRow('spread sched', env.OLLAMA_SCHED_SPREAD === 'true' ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off')
       + npRow('ollama', esc(`v${hw.ollama_version || '?'} · ${hw.ollama_up ? 'up' : 'DOWN'}`), hw.ollama_up ? 'ok' : 'bad')
       + `<div class="np-sec">▸ verdict</div>`
-      + npRow('the fit', esc(S.plan?.verdict || 'no loadout'), S.plan?.fits ? 'ok' : 'warn');
+      + npRow('the fit', esc(S.plan?.verdict || 'no loadout'), (S.plan?.fits ? 'ok' : 'warn') + ' wrap');
   }
   return out;
 }
@@ -1340,7 +1340,7 @@ function vrMeter(label, pred, act, err, tip, errCls) {
   return `<div class="vmeter" ${tip ? `data-tip="${esc(tip)}"` : ''}>
     <div class="vm-head">
       <span class="vm-label">${label}</span>
-      <span class="dim">plan ${pred != null ? fmtGB(pred) : '?'} → real ${act != null ? fmtGB(act) : '—'}</span>
+      <span class="dim">plan ${pred != null ? fmtSize(pred) : '?'} → real ${act != null ? fmtSize(act) : '—'}</span>
       <span class="vm-err ${cls}">${err != null ? (err > 0 ? '+' : '') + err + '%' : '—'}</span>
     </div>
     <div class="mtrack">

@@ -49,6 +49,10 @@ export function fmtGB(x) {
   if (x >= 1) return x.toFixed(1);
   return (x * 1024).toFixed(0) + 'M';
 }
+export function fmtSize(gb) {   // unit-aware: "13.1 GiB" / "389 MiB"
+  if (gb == null) return '?';
+  return gb >= 1 ? fmtGB(gb) + ' GiB' : Math.round(gb * 1024) + ' MiB';
+}
 
 // ---------------------------------------------------------------- machine
 // slots: [{kind:'gpu'|'ram', index, name, capacity_gb, system_gb, used_gb,
@@ -110,7 +114,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       const what = seg.model
         ? `${seg.model} · ${seg.part}`
         : 'system reserved';
-      opts.onSegHover(`${what} · ${fmtGB(seg.gb)} GiB on ${slotName}`, e);
+      opts.onSegHover(`${what} · ${fmtSize(seg.gb)} on ${slotName}`, e);
       opts.onModelHover && opts.onModelHover(seg.model);
     } else if (e.type === 'mousemove') {
       opts.onSegHoverMove && opts.onSegHoverMove(e);
@@ -150,7 +154,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         `▲ ${names.length} model${names.length > 1 ? 's' : ''} → CPU`, 'mch-cap', 'middle')
       .style.fill = 'var(--yellow)';
     const det = names.map(n =>
-      `${n.split(':')[0].split('/').pop()} ${fmtGB(byModel[n])} GiB`).join(' · ');
+      `${n.split(':')[0].split('/').pop()} ${fmtSize(byModel[n])}`).join(' · ');
     const hov = e => {
       if (!opts.onSegHover) return;
       if (e.type === 'mouseleave') { opts.onSegHover(null); return; }
@@ -184,7 +188,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   }
   txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY - 16, 'RAM', 'mch-title', 'middle');
   txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY + dimmH + 26,
-      `${fmtGB(ramFull)} / ${fmtGB(ramCap)}`, 'mch-cap', 'middle');
+      `${fmtGB(ramFull)} / ${fmtGB(ramCap)} GiB`, 'mch-cap', 'middle');
 
   // ---------------- disk / models store chip (top right zone)
   const diskX = 706, diskY = 60;
@@ -201,7 +205,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   el('rect', { x: 52, y: 52, width: diskW - 64, height: 7, rx: 3.5, class: 'bar-track' }, disk);
   el('rect', { x: 52, y: 52, width: (diskW - 64) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
                fill: diskPct > 90 ? 'var(--red)' : 'var(--dim)' }, disk);
-  txt(disk, 52, 50 + 20, `${fmtGB(hw.disk_free_gb)} free`, 'mch-cap');
+  txt(disk, 52, 50 + 20, `${fmtSize(hw.disk_free_gb)} free`, 'mch-cap');
 
   // pending downloads note
   const pulling = opts.pulling || {};
@@ -211,7 +215,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const p0 = pulling[pullNames[0]];
     txt(disk, 52, diskH + 18,
         `↓ pulling ${pullNames[0]} ${p0.pct ?? ''}%` +
-        (p0.total_gb > 0 ? ` · ${p0.done_gb}/${p0.total_gb} GiB` : ''),
+        (p0.total_gb > 0 ? ` · ${fmtSize(p0.done_gb)} / ${fmtSize(p0.total_gb)}` : ''),
         'mch-cap').style.fill = 'var(--orange)';
   }
 
@@ -222,7 +226,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   clickable(ramG, { kind: 'ram' });
   el('rect', { x: 0, y: 0, width: ramColW, height: ramColH, rx: 8, class: 'dev-frame' }, ramG);
   txt(ramG, 14, 20, 'SYSTEM RAM', 'mch-title');
-  txt(ramG, ramColW - 12, 20, `${fmtGB(ram?.used_gb + ram?.system_gb)} / ${fmtGB(ramCap)}`, 'mch-cap', 'end');
+  txt(ramG, ramColW - 12, 20, `${fmtGB(ram?.used_gb + ram?.system_gb)} / ${fmtGB(ramCap)} GiB`, 'mch-cap', 'end');
   // vertical stacked bar
   const barX = 14, barY = 30, barW = ramColW - 28, barH = ramColH - 66;
   el('rect', { x: barX, y: barY, width: barW, height: barH, rx: 5, class: 'bar-track' }, ramG);
@@ -249,7 +253,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
       if (h > 13 && s.gb > 0.3) {
         const t = txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
-            `${s.model ? s.model.split(':')[0].split('/').pop().slice(0, 14) : 'system'} ${fmtGB(s.gb)}`,
+            `${s.model ? s.model.split(':')[0].split('/').pop().slice(0, 14) : 'system'} ${fmtSize(s.gb)}`,
             'seg-label', 'middle');
         t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
       }
@@ -260,7 +264,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
                    fill: 'none', stroke: 'var(--red)', 'stroke-width': 1.6,
                    'stroke-dasharray': '6 4', opacity: .8 }, ramG);
       const tag = txt(ramG, ramColW / 2, ramColH - 8,
-          `needs ${fmtGB(ram.used_gb + ram.system_gb - ram.capacity_gb)} more`, 'seg-label', 'middle');
+          `needs ${fmtSize(ram.used_gb + ram.system_gb - ram.capacity_gb)} more`, 'seg-label', 'middle');
       tag.style.fill = 'var(--red)';
     }
   }
@@ -302,7 +306,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     txt(gg, rx, 24, `GPU ${g.index}`, 'mch-title');
     txt(gg, rx, 42, shortGpu(g.name), 'mch-big');
     const usedPct = g.pct;
-    txt(gg, gpuW - 18, 24, `${fmtGB(g.used_gb + g.system_gb)} / ${fmtGB(g.capacity_gb)}`, 'mch-label', 'end');
+    txt(gg, gpuW - 18, 24, `${fmtGB(g.used_gb + g.system_gb)} / ${fmtGB(g.capacity_gb)} GiB`, 'mch-label', 'end');
     txt(gg, gpuW - 18, 40, `${usedPct.toFixed(0)}%`, 'mch-cap', 'end')
       .style.fill = usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)';
 
@@ -367,12 +371,12 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       r.addEventListener('mouseenter', e => segHover(e, s, `GPU ${g.index}`));
       r.addEventListener('mousemove', e => segHover(e, s, `GPU ${g.index}`));
       r.addEventListener('mouseleave', e => segHover(e, s, `GPU ${g.index}`));
-      if (w > 46 && s.gb > 0.3) {
+      if (w > 62 && s.gb > 0.3) {
         const first = s.model && !segs.slice(0, segs.indexOf(s)).some(p => p.model === s.model);
         const lbl = s.model
-          ? (first ? `${s.model.split(':')[0].split('/').pop()} ${fmtGB(s.gb)}`
-                   : `${s.part} ${fmtGB(s.gb)}`)
-          : `sys ${fmtGB(s.gb)}`;
+          ? (first ? `${s.model.split(':')[0].split('/').pop()} ${fmtSize(s.gb)}`
+                   : `${s.part} ${fmtSize(s.gb)}`)
+          : `sys ${fmtSize(s.gb)}`;
         const t = txt(segG, bx + bw * acc / total + w / 2, by + bh / 2 + 3, lbl, 'seg-label', 'middle');
         t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
       }
@@ -383,7 +387,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const freeW = bw * free / total;
     if (freeW > 50) {
       txt(segG, bx + bw * acc / total + freeW / 2, by + bh / 2 + 3,
-          `${fmtGB(free)} free`, 'seg-label').style.fill = 'rgba(160,170,190,.4)';
+          `${fmtSize(free)} free`, 'seg-label').style.fill = 'rgba(160,170,190,.4)';
     }
     if (usedPct > 100) {
       el('rect', { x: -1.5, y: -1.5, width: gpuW + 3, height: gpuH + 3, rx: 11,

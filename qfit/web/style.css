@@ -471,7 +471,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .mch-node { cursor: pointer; }
 .mch-node:hover { filter: brightness(1.22); }
 .npop {
-  position: absolute; top: 14px; right: 14px; width: 372px;
+  position: absolute; top: 14px; right: 14px; width: 396px;
   max-height: calc(100% - 28px); overflow-y: auto; z-index: 30;
   background: rgba(9,12,18,.97); border: 1px solid rgba(94,234,212,.45);
   border-radius: 6px; padding: 10px 12px 9px;
@@ -492,7 +492,9 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .np-row { display: flex; align-items: baseline; gap: 7px; padding: 1.5px 0; }
 .np-row .k { color: var(--dim); flex: none; }
 .np-row i { flex: 1; border-bottom: 1px dotted #2a3547; transform: translateY(-3px); }
-.np-row b { font-weight: 600; color: var(--fg); text-align: right; max-width: 62%; overflow-wrap: anywhere; }
+.np-row b { font-weight: 600; color: var(--fg); text-align: right; max-width: 68%;
+            white-space: nowrap; }
+.np-row b.wrap { white-space: normal; overflow-wrap: anywhere; }
 .np-row b.dim { font-weight: 400; }
 .npop .ok { color: #4ade80; } .npop .warn { color: var(--orange); }
 .npop .bad { color: #f87171; } .npop .dim { color: var(--dim); }
