@@ -501,3 +501,27 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .np-seg .pt { color: var(--dim); flex: 1; }
 .np-seg .nb, .np-row .nb { color: var(--accent); letter-spacing: -1px; flex: none; }
 .np-seg .gb { color: var(--fg); flex: none; }
+
+/* ---------------- LIVE toggle (nav) ---------------- */
+.live-btn {
+  margin-left: auto; font-family: var(--mono); font-size: 11px; letter-spacing: 1.5px;
+  padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px;
+  color: var(--dim); cursor: pointer; user-select: none; flex-shrink: 0;
+  transition: all .18s;
+}
+.live-btn::before { content: '●'; margin-right: 6px; color: #2b3547; }
+.live-btn:hover { border-color: rgba(74,222,128,.5); color: var(--fg); }
+.live-btn.on {
+  color: #4ade80; border-color: rgba(74,222,128,.55);
+  background: rgba(74,222,128,.07);
+  box-shadow: 0 0 10px rgba(74,222,128,.18), inset 0 0 8px rgba(74,222,128,.06);
+}
+.live-btn.on::before { color: #4ade80; animation: livePulse 1.4s ease-in-out infinite; }
+@keyframes livePulse { 50% { opacity: .25; } }
+.live-btn ~ .nav-right { margin-left: 0; }
+.lm-live-rows { padding: 6px 10px 9px; }
+.lm-live-rows .llr { display: flex; justify-content: space-between; font-family: var(--mono);
+  font-size: 10.5px; padding: 1.5px 0; }
+.lm-live-rows .llr span { color: var(--dim); }
+.lm-live-rows .llr b { color: var(--fg); font-weight: 600; }
+.chip.ok { color: #4ade80; border-color: rgba(74,222,128,.4); }

@@ -410,12 +410,18 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except Exception:
             ps_names = set()
         rows = [_model_row(m, ps_names) for m in tags]
-        return {"models": rows, "ps": [
-            {"name": p.get("name"), "size_gb": round((p.get("size") or 0)/1e9, 2),
-             "vram_gb": round((p.get("size_vram") or 0)/1e9, 2),
-             "context_length": p.get("context_length"),
-             "processor": p.get("processor"), "expires_at": p.get("expires_at")}
-            for p in ps]}
+        def _ps_row(p):
+            size, vram = p.get("size") or 0, p.get("size_vram") or 0
+            proc = p.get("processor")
+            if proc is None and size:
+                frac = vram / size
+                proc = "GPU" if frac >= 0.999 else "CPU" if frac <= 0.001 else \
+                    f"{round(frac*100)}% GPU"
+            return {"name": p.get("name"), "size_gb": round(size/1e9, 2),
+                    "vram_gb": round(vram/1e9, 2),
+                    "context_length": p.get("context_length"),
+                    "processor": proc, "expires_at": p.get("expires_at")}
+        return {"models": rows, "ps": [_ps_row(p) for p in ps]}
 
     @app.get("/api/models/{name:path}/arch")
     def model_arch(name: str, size_gb: float = 0.0):

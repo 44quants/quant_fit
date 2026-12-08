@@ -9,6 +9,7 @@ const S = window.QFIT = {
   hw: null, models: [], ps: [],
   loadout: [],            // [{iid, name, ctx, kv_type, offload, parallel}]
   iid: 0,                 // loadout instance counter
+  live: false, liveTimer: 0,   // LIVE mode: board shows real ollama state
   plan: null, pulls: {},
   colors: {},             // model -> hex
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
@@ -521,6 +522,7 @@ async function autoFitAll({ silent = false } = {}) {
 }
 
 function addToLoadout(spec) {
+  if (S.live) exitLive(liveSpecs());   // editing leaves live, keeps the live set
   const isLocal = S.models.some(m => m.name === spec.name);
   const l = {
     iid: ++S.iid,
@@ -829,9 +831,122 @@ function sysDigest(v) {
   return `<div class="sysd">${rows}${res}${lines.join('')}</div>`;
 }
 
+// ------------------------------------------------------- LIVE mode
+// Real state only: nvidia-smi usage + ollama ps. Nothing simulated.
+function liveSlots() {
+  const res = S.ps || [];
+  const totV = res.reduce((a, m) => a + (m.vram_gb || 0), 0);
+  const slots = S.hw.gpus.map(g => {
+    const used = g.used_gb || 0;
+    const segs = [];
+    let attr = 0;
+    for (const m of res) {
+      // real totals; per-GPU share proportional to the model's vram_gb
+      const share = totV > 0 ? used * (m.vram_gb || 0) / totV : 0;
+      if (share > 0.01) { segs.push({ model: m.name, part: 'weights', gb: share }); attr += share; }
+    }
+    return { kind: 'gpu', index: g.index, name: g.name, capacity_gb: g.vram_gb,
+      system_gb: Math.max(0, used - attr), used_gb: attr, free_gb: g.free_gb,
+      pct: g.vram_gb ? 100 * used / g.vram_gb : 0, segments: segs };
+  });
+  const ramSegs = res
+    .map(m => ({ model: m.name, part: 'weights', gb: Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0)) }))
+    .filter(s => s.gb > 0.05);
+  const ramUsed = ramSegs.reduce((a, s) => a + s.gb, 0);
+  slots.push({ kind: 'ram', index: -1, name: 'System RAM',
+    capacity_gb: S.hw.ram_total_gb, system_gb: Math.max(0, (S.hw.ram_used_gb || 0) - ramUsed),
+    used_gb: ramUsed, free_gb: 0, pct: 0, segments: ramSegs });
+  return slots;
+}
+const curSlots = () => S.live ? liveSlots() : (S.plan?.slots || []);
+// live model set → editable loadout specs (the "capture into sim" path)
+const liveSpecs = (exclude) => (S.ps || [])
+  .filter(m => !exclude || !exclude(m))
+  .map(m => ({ iid: ++S.iid, name: m.name, ctx: 0, kv_type: S.serverKv,
+    offload: 1.0, parallel: 1, size_gb: m.size_gb || 0, downloaded: true }));
+function enterLive() {
+  S.live = true;
+  $('#btn-live')?.classList.add('on');
+  (async () => {
+    await Promise.all([loadHw(), loadModels()]).catch(() => {});
+    renderMachine(); renderLoadout();
+  })();
+  clearInterval(S.liveTimer);
+  S.liveTimer = setInterval(async () => {
+    await loadModels().catch(() => {});
+    renderMachine(); renderLoadout();
+  }, 4000);
+}
+function exitLive(specs) {
+  if (!S.live) return;
+  S.live = false;
+  $('#btn-live')?.classList.remove('on');
+  clearInterval(S.liveTimer); S.liveTimer = 0;
+  if (specs) { S.loadout = specs; for (const l of specs) colorFor(l.name); }
+  renderLoadout(); renderMachine(); schedulePlan();
+}
+function renderLive() {
+  const body = $('#loadout-body'), foot = $('#loadout-foot');
+  const res = S.ps || [];
+  body.innerHTML = '';
+  if (!res.length) {
+    body.innerHTML = `<div class="loc-empty"><span class="big">▣</span>
+      nothing resident —<br>ollama has no models loaded</div>`;
+  }
+  for (const m of res) {
+    const color = colorFor(m.name);
+    const d = H('div', 'lm live open');
+    const head = H('div', 'lm-head');
+    head.innerHTML = `
+      <span class="lm-dot" style="background:${color};color:${color}"></span>
+      <span class="lm-name" data-tip="${esc(m.name)}">${esc(m.name)}</span>
+      <span class="chip ok">live</span>
+      <span class="lm-total">${fmtGB(m.size_gb)} GiB</span>
+      <span class="lm-x" data-tip="leave live without this model">×</span>`;
+    head.addEventListener('mouseenter', () => highlightModel(m.name));
+    head.addEventListener('mouseleave', () => highlightModel(null));
+    head.querySelector('.lm-x').addEventListener('click', ev => {
+      ev.stopPropagation(); exitLive(liveSpecs(x => x.name === m.name));
+    });
+    d.appendChild(head);
+    const b = H('div', 'lm-body');
+    const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+    b.innerHTML = `<div class="lm-live-rows">`
+      + `<div class="llr"><span>vram</span><b>${fmtGB(m.vram_gb)} GiB</b></div>`
+      + `<div class="llr"><span>ram</span><b>${fmtGB(ram)} GiB</b></div>`
+      + `<div class="llr"><span>processor</span><b>${esc(m.processor || '—')}</b></div>`
+      + `<div class="llr"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
+      + `</div>`;
+    d.appendChild(b);
+    body.appendChild(d);
+  }
+  const gs = liveSlots().filter(s => s.kind === 'gpu');
+  const vu = gs.reduce((a, s) => a + s.used_gb + s.system_gb, 0);
+  const vc = gs.reduce((a, s) => a + s.capacity_gb, 0);
+  const ram = liveSlots().find(s => s.kind === 'ram');
+  const rows = res.map(m =>
+    `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(m.name.split(':')[0])}</span>`
+    + `<span class="sd-ctx">${esc(m.processor || '')}</span>`
+    + `<span class="sd-place ok">${fmtGB(m.vram_gb)} vram</span></div>`).join('');
+  foot.innerHTML = `
+    <div class="verdict ok"><span class="v-dot"></span><span>● LIVE — real ollama state</span></div>
+    <div class="sysd">${rows}
+      <div class="sd-res">vram <b>${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)}</span></b>
+        · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)}</span></b> GiB</div>
+      <div class="sd-line dim">read-only — real nvidia-smi + ollama ps; any edit exits live</div>
+    </div>
+    <div class="foot-acts">
+      <button id="btn-capture">⤵ simulate this state</button>
+      <button id="btn-exit-live">exit live</button>
+    </div>`;
+  $('#btn-capture')?.addEventListener('click', () => exitLive(liveSpecs()));
+  $('#btn-exit-live')?.addEventListener('click', () => exitLive());
+}
+
 function renderLoadout() {
   const body = $('#loadout-body');
   if (!body) return;
+  if (S.live) { renderLive(); return; }
   body.innerHTML = '';
   if (!S.loadout.length) {
     body.innerHTML = `<div class="loc-empty"><span class="big">▣</span>
@@ -929,7 +1044,9 @@ function renderMachine() {
   const box = $('#machine-box');
   if (!box || !S.hw) return;
   let slots;
-  if (S.plan?.slots?.length) {
+  if (S.live) {
+    slots = liveSlots();
+  } else if (S.plan?.slots?.length) {
     slots = S.plan.slots;
   } else {
     slots = S.hw.gpus.map(g => ({
@@ -984,8 +1101,9 @@ const npSeg = (name, part, gb, cap) => {
 
 function nodePopContent(sel) {
   const hw = S.hw, env = hw.ollama_env || {};
-  const slot = k => (S.plan?.slots || []).find(s => s.kind === k);
-  const gpuSlot = i => (S.plan?.slots || []).find(s => s.kind === 'gpu' && s.index === i);
+  const slot = k => curSlots().find(s => s.kind === k);
+  const gpuSlot = i => curSlots().find(s => s.kind === 'gpu' && s.index === i);
+  const layoutLbl = S.live ? 'resident layout' : 'planned layout';
   const out = { title: '', body: '' };
   if (sel.kind === 'gpu') {
     const i = sel.index;
@@ -999,13 +1117,13 @@ function nodePopContent(sel) {
       + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtGB(hwg.used_gb)} used · ${fmtGB(hwg.free_gb)} free`, 'dim');
     const segs = (s?.segments || []);
     if (segs.length) {
-      out.body += `<div class="np-sec">▸ planned layout</div>`;
+      out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
       const byM = {};
       for (const sg of segs) (byM[sg.model] = byM[sg.model] || []).push(sg);
       for (const [mn, list] of Object.entries(byM))
         for (const sg of list) out.body += npSeg(mn, sg.part, sg.gb, cap);
     }
-    const res = (S.ps?.models || []);
+    const res = (S.ps || []);
     if (res.length)
       out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
         + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtGB((m.size_vram || 0) / 1e9)} vram`, '')).join('');
@@ -1023,7 +1141,7 @@ function nodePopContent(sel) {
       + npRow('reserve', fmtGB(hw.reserve?.ram_gb || 0), 'dim');
     const segs = s?.segments || [];
     if (segs.length) {
-      out.body += `<div class="np-sec">▸ planned layout</div>`;
+      out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
       for (const sg of [{ model: '', part: 'system', gb: s.system_gb }, ...segs])
         if (sg.gb > 0.05) out.body += npSeg(sg.model, sg.part, sg.gb, cap);
     }
@@ -1038,7 +1156,7 @@ function nodePopContent(sel) {
       + npRow('clock', esc((hw.cpu_name || '').match(/@\s*[\d.]+GHz/)?.[0]?.replace('@', '').trim() || '—'));
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
     if (off.length) {
-      out.body += `<div class="np-sec">▸ cpu-served (planned)</div>`
+      out.body += `<div class="np-sec">▸ cpu-served</div>`
         + off.map(m => npRow(esc(m.name.split(':')[0]), esc(m.placement), 'warn')).join('');
     }
     const ramSegs = (slot('ram')?.segments || []).filter(sg => /host|experts|cpu-map/.test(sg.part));
@@ -1424,6 +1542,9 @@ async function loadLoadouts() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  $('#btn-live')?.addEventListener('click', () => {
+    if (S.live) exitLive(); else enterLive();
+  });
   boot().catch(e => {
     $('#app').innerHTML = `<div class="loading">failed to start: ${esc(e.message)}</div>`;
   });
