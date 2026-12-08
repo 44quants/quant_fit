@@ -295,6 +295,18 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 }
 .toast.in { opacity: 1; transform: translate(-50%, 0); }
 
+/* per-device placement map inside an expanded loadout card */
+.lm-place { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 7px; }
+.lp-title { font-family: var(--mono); font-size: 9.5px; color: var(--dim); margin-bottom: 6px; }
+.lp-row { display: flex; align-items: center; gap: 7px; font-family: var(--mono);
+  font-size: 10px; padding: 2px 0; }
+.lp-dev { width: 30px; color: var(--dim); flex: none; }
+.lp-bar { display: flex; width: 46px; height: 6px; border-radius: 3px; overflow: hidden;
+  background: var(--bg3); flex: none; }
+.lp-bar i { display: block; height: 100%; }
+.lp-row b { color: var(--fg); font-weight: 600; flex: none; }
+.lp-parts { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* per-model auto-fit button inside loadout card */
 .lm-fit { flex: 1; font-size: 10.5px; padding: 4px 8px; border-radius: 7px;
   border: 1px solid var(--line2); background: var(--bg3); color: var(--fg2);

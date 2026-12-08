@@ -754,6 +754,29 @@ function loadoutCard(l, planned) {
       .map(([p, g]) => `<span>${p} ${fmtSize(g)}</span>`).join('')
       + `<span style="margin-left:auto;color:${'var(--accent)'}">${esc(planned.placement)}</span>`;
     body.appendChild(leg);
+    // where the load actually lands — per-device segment map (same data
+    // as the GPU/RAM bar hovers, but visible without hovering)
+    const devs = [];
+    for (const s of (S.plan?.slots || [])) {
+      const mine = (s.segments || []).filter(sg => sg.model === l.name && sg.gb > 0.01);
+      if (!mine.length) continue;
+      const byPart = {};
+      for (const sg of mine) byPart[sg.part] = (byPart[sg.part] || 0) + sg.gb;
+      devs.push({ lbl: s.kind === 'gpu' ? `gpu${s.index}` : 'ram',
+                  cap: s.capacity_gb, parts: byPart,
+                  total: mine.reduce((a, sg) => a + sg.gb, 0) });
+    }
+    if (devs.length) {
+      const pl = H('div', 'lm-place');
+      pl.innerHTML = `<div class="lp-title">▸ placement — ${esc(planned.placement)}</div>`
+        + devs.map(d => `<div class="lp-row"><span class="lp-dev">${d.lbl}</span>`
+          + `<span class="lp-bar">${Object.entries(d.parts).map(([p, g]) =>
+              `<i style="width:${100 * g / Math.max(d.cap, 0.01)}%;background:${partFill(color, p)}" data-tip="${p} ${fmtSize(g)}"></i>`).join('')}</span>`
+          + `<b>${fmtSize(d.total)}</b>`
+          + `<span class="lp-parts">${Object.entries(d.parts).map(([p, g]) => `${p} ${fmtSize(g)}`).join(' · ')}</span>`
+          + `</div>`).join('');
+      body.appendChild(pl);
+    }
     const warns = planned.warnings || [];
     if (warns.length) {
       const nb = H('div', 'lm-notes');
