@@ -226,9 +226,15 @@ def _verify_worker(state: State, specs: list[ModelSpec], body: VerifyBody) -> No
                                "model": e.model, "msg": e.msg, "data": e.data})
             if e.kind == "pull":
                 st = state.pulls.setdefault(e.model, {})
-                st["status"] = e.msg or "pulling"
+                st["status"] = e.data.get("status") or e.msg or "pulling"
                 if e.data.get("pct") is not None:
                     st["pct"] = e.data["pct"]
+                for k in ("done_gb", "total_gb"):
+                    if e.data.get(k) is not None:
+                        st[k] = e.data[k]
+                # bridge into the pull channel so Fit-tab surfaces
+                # (palette/card/disk) light up during verify pulls too
+                state.bus.publish({"kind": "pull", "name": e.model, **st})
 
         results = verify_mod.verify(
             reqs, predicted, state.ollama, event=on_ev,

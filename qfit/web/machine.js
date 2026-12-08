@@ -174,8 +174,11 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const pulling = opts.pulling || {};
   const pullNames = Object.keys(pulling).filter(k => pulling[k].status !== 'done');
   if (pullNames.length) {
-    txt(disk, 52, diskH + 18, `↓ pulling ${pullNames[0]} ${pulling[pullNames[0]].pct ?? ''}%`, 'mch-cap')
-      .style.fill = 'var(--orange)';
+    const p0 = pulling[pullNames[0]];
+    txt(disk, 52, diskH + 18,
+        `↓ pulling ${pullNames[0]} ${p0.pct ?? ''}%` +
+        (p0.total_gb > 0 ? ` · ${p0.done_gb}/${p0.total_gb} GiB` : ''),
+        'mch-cap').style.fill = 'var(--orange)';
   }
 
   // ---------------- system RAM column (far right)

@@ -87,8 +87,12 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
                     def _prog(e, _n=name):
                         if e.get("total") and e.get("completed"):
                             ev(VerifyEvent("pull", _n, e.get("status", ""),
-                                           {"pct": round(100 * e["completed"] / e["total"], 1)}))
+                                           {"pct": round(100 * e["completed"] / e["total"], 1),
+                                            "done_gb": round(e["completed"] / 1e9, 2),
+                                            "total_gb": round(e["total"] / 1e9, 2)}))
                     ollama.pull(name, _prog)
+                    ev(VerifyEvent("pull", name, "downloaded",
+                                   {"pct": 100.0, "status": "done"}))
                 ev(VerifyEvent("load", name, f"loading ctx={m.ctx:,} …"))
                 num_gpu = None
                 if m.offload < 1.0 and m.layers:

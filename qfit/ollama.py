@@ -140,6 +140,7 @@ class OllamaClient:
                     return
                 if "error" in ev:
                     raise OllamaError(str(ev["error"]))
+            raise OllamaError("pull stream ended without success status")
 
     def delete(self, model: str) -> None:
         self._client.request("DELETE", "/api/delete", json={"model": model}, timeout=30)

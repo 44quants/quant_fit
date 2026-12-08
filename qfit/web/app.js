@@ -12,7 +12,7 @@ const S = window.QFIT = {
   colors: {},             // model -> hex
   tab: 'installed',
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
-  verifying: false, verifyLog: [],
+  verifying: false, verifyLog: [], verifyArm: 0,
   serverKv: 'q8_0', ctxCap: 0, ctxDefault: 8192,
 };
 
@@ -223,8 +223,13 @@ function renderPalette() {
     const pullAny = Object.entries(S.pulls).filter(([k, v]) => v.status !== 'done' && v.status !== 'error');
     if (pullAny.length) {
       const pb = H('div', 'pull-prog');
-      pb.innerHTML = pullAny.map(([n, s]) =>
-        `↓ ${esc(n)} — ${esc(s.status)} ${s.pct != null ? s.pct + '%' : ''}`).join('<br>');
+      pb.innerHTML = pullAny.map(([n, s]) => `
+        <div class="pp-row">
+          <div class="pp-top"><span>↓ ${esc(n)}</span>
+            <span class="pp-stat">${esc(pullStatus(s))}${s.pct != null ? ` · ${s.pct}%` : ''}</span></div>
+          <div class="vbar"><i style="width:${s.pct || 0}%"></i></div>
+          ${s.total_gb > 0 ? `<div class="pp-gb">${s.done_gb} / ${s.total_gb} GiB</div>` : ''}
+        </div>`).join('');
       body.appendChild(pb);
     }
     // group ctx-variants of the same family — qwen4-256k + qwen4-1m → 'qwen4'
@@ -677,16 +682,24 @@ function loadoutCard(l, planned) {
   }
   if (l.downloaded === false) {
     const pg = S.pulls[l.name];
-    const note = pg && pg.status !== 'done'
-      ? `pulling… ${pg.status} ${pg.pct != null ? pg.pct + '%' : ''}`
-      : `not downloaded — will pull ≈${fmtGB(planned?.download_gb || l.size_gb || 0)} GiB on test`;
-    body.appendChild(H('div', 'lm-pending', '↓ ' + esc(note)));
+    if (pg && pg.status !== 'done' && pg.status !== 'error') {
+      const w = H('div', 'lm-pending');
+      w.innerHTML = `↓ ${esc(pullStatus(pg))}${pg.pct != null ? ` · ${pg.pct}%` : ''}`
+        + `${pg.total_gb > 0 ? ` · ${pg.done_gb}/${pg.total_gb} GiB` : ''}`
+        + `<div class="vbar"><i style="width:${pg.pct || 0}%"></i></div>`;
+      body.appendChild(w);
+    } else {
+      body.appendChild(H('div', 'lm-pending', '↓ ' + esc(
+        `not downloaded — will pull ≈${fmtSize(planned?.download_gb || l.size_gb || 0)} on test`)));
+    }
   }
   d.appendChild(body);
   return d;
 }
 
 function fmtCtx(c) { return c >= 1024 ? (c / 1024).toFixed(c % 1024 ? 1 : 0) + 'k' : String(c); }
+const pullStatus = s => (s.status || 'pulling').replace(/ [0-9a-f]{8,}$/, '');
+function fmtSize(gb) { return gb >= 1 ? fmtGB(gb) + ' GiB' : Math.round(gb * 1024) + ' MiB'; }
 function parseCtx(s) {
   const m = String(s).trim().toLowerCase().match(/^([\d.]+)\s*([km])?$/);
   if (!m) return 0;
@@ -716,10 +729,19 @@ function renderLoadout() {
       else { cls = 'ok'; vt = v.verdict || 'fits'; }
       if (v.error) { cls = 'bad'; vt = v.error; }
     }
+    const pendingDl = S.loadout.filter(l => l.downloaded === false)
+      .reduce((a, l) => a + ((v?.models || []).find(m => m.name === l.name)?.download_gb
+        || l.size_gb || 0), 0);
+    const armed = S.verifyArm && Date.now() - S.verifyArm < 8000;
+    if (armed) setTimeout(() => { if (S.verifyArm) { S.verifyArm = 0; renderLoadout(); } },
+      8000 - (Date.now() - S.verifyArm));
     foot.innerHTML = `
       <div class="verdict ${cls}"><span class="v-dot"></span><span>${esc(vt)}</span></div>
       <div class="foot-acts">
-        <button class="primary" id="btn-verify" ${S.loadout.length && !S.verifying ? '' : 'disabled'}>⚡ test on hardware</button>
+        <button class="primary ${armed ? 'arm' : ''}" id="btn-verify" ${S.loadout.length && !S.verifying ? '' : 'disabled'}
+          ${pendingDl && !armed ? `data-tip="will download ≈${fmtSize(pendingDl)} before testing"` : ''}
+          >${armed ? `↓ pull ≈${fmtSize(pendingDl)} first — sure?`
+            : `⚡ test on hardware${pendingDl ? ` · ↓${fmtSize(pendingDl)}` : ''}`}</button>
         <button id="btn-optimize" data-tip="auto-tune contexts so the whole loadout lands on the fastest place (GPU)" ${S.loadout.length ? '' : 'disabled'}>optimize</button>
         <button id="btn-clear" ${S.loadout.length ? '' : 'disabled'}>clear</button>
       </div>
@@ -730,7 +752,14 @@ function renderLoadout() {
         <button id="btn-save" style="flex:1" ${S.loadout.length ? '' : 'disabled'}>save loadout…</button>
         <select id="loadout-pick" style="flex:1"><option value="">load…</option></select>
       </div>`;
-    $('#btn-verify')?.addEventListener('click', startVerify);
+    $('#btn-verify')?.addEventListener('click', () => {
+      const pending = S.loadout.filter(l => l.downloaded === false);
+      const armed = S.verifyArm && Date.now() - S.verifyArm < 8000;
+      if (pending.length && !armed) {
+        S.verifyArm = Date.now(); renderLoadout(); return;
+      }
+      S.verifyArm = 0; startVerify();
+    });
     $('#btn-optimize')?.addEventListener('click', autoFitAll);
     $('#btn-clear')?.addEventListener('click', () => {
       S.loadout = []; S.colors = {}; S.plan = null;
@@ -979,7 +1008,8 @@ function renderVLive(vl, s) {
   const st = {};
   for (const e of S.verifyLog) {
     if (!e.model) continue;
-    if (e.ev === 'pull') st[e.model] = { ph: 'pull', pct: e.data?.pct, msg: e.msg };
+    if (e.ev === 'pull') st[e.model] = { ph: 'pull', pct: e.data?.pct, msg: e.msg,
+      gb: e.data?.done_gb != null ? `${e.data.done_gb}/${e.data.total_gb} GiB` : null };
     else if (e.ev === 'load' && /unload/i.test(e.msg || '')) st[e.model] = st[e.model] || { ph: 'done' };
     else if (e.ev === 'load') st[e.model] = { ph: 'load', msg: e.msg };
     else if (e.ev === 'measure') st[e.model] = { ph: 'done', msg: e.msg };
@@ -989,7 +1019,7 @@ function renderVLive(vl, s) {
     const t = st[n] || { ph: 'queued' };
     const nm = n.split(':')[0];
     if (t.ph === 'pull') return `<div class="vrow"><span class="vri">↓</span><span class="vrn">${esc(nm)}</span>
-      <span class="vrp"><span class="vbar"><i style="width:${t.pct || 0}%"></i></span><span class="mono">${t.pct ?? ''}%</span></span></div>`;
+      <span class="vrp"><span class="vbar"><i style="width:${t.pct || 0}%"></i></span><span class="mono">${t.pct ?? ''}%${t.gb ? ' · ' + esc(t.gb) : ''}</span></span></div>`;
     if (t.ph === 'load') return `<div class="vrow"><span class="vri spin">◐</span><span class="vrn">${esc(nm)}</span>
       <span class="vrp dim">${esc(t.msg || 'loading…')}</span></div>`;
     if (t.ph === 'done') return `<div class="vrow"><span class="vri ok">✓</span><span class="vrn">${esc(nm)}</span>
@@ -1068,8 +1098,14 @@ function connectSse() {
   es.onmessage = e => {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.kind === 'pull') {
-      S.pulls[ev.name] = { status: ev.status, pct: ev.pct };
-      if (ev.status === 'done') loadModels().then(() => { renderPalette(); });
+      const cur = S.pulls[ev.name] || {};
+      S.pulls[ev.name] = { status: ev.status || cur.status,
+        pct: ev.pct ?? cur.pct,
+        done_gb: ev.done_gb ?? cur.done_gb, total_gb: ev.total_gb ?? cur.total_gb };
+      if (ev.status === 'done') {
+        for (const l of S.loadout) if (l.name === ev.name) l.downloaded = true;
+        loadModels().then(() => { renderPalette(); });
+      }
       if (S.tab === 'installed') renderPalette();
       renderLoadout(); renderMachine();
     } else if (ev.kind === 'verify') {
