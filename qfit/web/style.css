@@ -316,7 +316,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vcard { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r);
   padding: 12px 14px; transition: border-color .15s; }
 .vcard:hover { border-color: var(--line2); }
-.vcard .v-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; cursor: pointer; }
+.vcard .v-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; cursor: pointer; padding-right: 58px; }
 .v-model { font-family: var(--mono); font-size: 12.5px; font-weight: 600;
   color: var(--fg); background: rgba(94,234,212,.08); border: 1px solid rgba(94,234,212,.22);
   border-radius: 6px; padding: 3px 9px; }
@@ -360,7 +360,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vr-note { font-size: 10.5px; font-family: var(--mono); color: var(--dim);
   margin-top: 5px; padding: 5px 8px; background: rgba(255,255,255,.02);
   border-left: 2px solid var(--line2); border-radius: 3px; }
-.v-del { cursor: pointer; font: 600 10px/1 var(--mono); letter-spacing: .05em;
+.v-del { position: absolute; top: 10px; right: 10px; cursor: pointer; font: 600 10px/1 var(--mono); letter-spacing: .05em;
   color: #f87171; background: transparent;
   border: 1px solid rgba(248,113,113,.45); border-radius: 6px;
   padding: 4px 9px; transition: all .16s ease; }

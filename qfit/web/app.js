@@ -819,10 +819,10 @@ async function renderVerifyView(root) {
         ${names.map(n => `<span class="v-model" data-tip="${esc(n)}">${esc(n.split(':')[0])}</span>`).join('')}
         <span class="grow"></span>
         ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">±${avg}%</span>` : ''}
-        <button class="v-del" data-tip="delete this verification">delete</button>
       </div>
       <div class="v-sub dim"></div>
-      <div class="v-detail"></div>`;
+      <div class="v-detail"></div>
+      <button class="v-del" data-tip="delete this verification">delete</button>`;
     const det = card.querySelector('.v-detail');
     const sub = card.querySelector('.v-sub');
     const setSub = () => sub.innerHTML =
