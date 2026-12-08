@@ -81,6 +81,7 @@ function tipAnchor(anchor) {
 document.addEventListener('mouseover', e => {
   const t = e.target.closest?.('[data-tip]');
   if (t) tipAnchor(t);
+  else if (e.target.id !== 'tip') _mkTip().classList.add('hidden');
 });
 document.addEventListener('mouseout', e => {
   if (e.target.closest?.('[data-tip]')) _mkTip().classList.add('hidden');
@@ -1093,7 +1094,11 @@ function renderNodePop() {
   const stage = $('.stage');
   if (!stage) return;
   let p = $('#node-pop');
-  if (!S.nodePop) { if (p) p.remove(); return; }
+  if (!S.nodePop) {
+    if (p) p.remove();
+    if (tipEl) tipEl.classList.add('hidden');   // no mouseout fires when the
+    return;                                    // hovered × vanishes under the cursor
+  }
   const c = nodePopContent(S.nodePop);
   if (!p) {
     p = H('div', 'npop'); p.id = 'node-pop';
