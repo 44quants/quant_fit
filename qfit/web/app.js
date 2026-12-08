@@ -803,7 +803,6 @@ async function startVerify() {
 
 async function renderVerifyView(root) {
   root.innerHTML = `<div class="verify-wrap">
-    <div class="page-head"><h1>Verify <span class="sub">predicted vs measured — updates live</span></h1></div>
     <div class="vlive hidden" id="vlive">
       <h2>live</h2><div class="vlive-log" id="vlive-log"></div>
     </div>
