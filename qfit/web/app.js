@@ -1017,7 +1017,7 @@ function nodePopContent(sel) {
     if (res.length)
       out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
         + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtGB((m.size_vram || 0) / 1e9)} vram`, '')).join('');
-    out.body += `<div class="np-sec">▸ engine</div>`
+    out.body += `<div class="np-sec">▸ ollama runtime</div>`
       + npRow('kv cache', esc(env.OLLAMA_KV_CACHE_TYPE || 'f16'))
       + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off')
       + npRow('ctx cap', env.OLLAMA_CONTEXT_LENGTH || 'native');
@@ -1054,7 +1054,7 @@ function nodePopContent(sel) {
       out.body += `<div class="np-sec">▸ cpu-mapped tensors</div>`;
       for (const sg of ramSegs) out.body += npSeg(sg.model, sg.part, sg.gb, hw.ram_total_gb);
     }
-    out.body += `<div class="np-sec">▸ engine</div>`
+    out.body += `<div class="np-sec">▸ ollama runtime</div>`
       + npRow('num_parallel', env.OLLAMA_NUM_PARALLEL || '1')
       + npRow('max queue', env.OLLAMA_MAX_QUEUE || '—')
       + npRow('keep_alive', esc(env.OLLAMA_KEEP_ALIVE || '—'));
