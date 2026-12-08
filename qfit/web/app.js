@@ -819,13 +819,16 @@ async function renderVerifyView(root) {
         ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">±${avg}%</span>` : ''}
         <button class="v-del" data-tip="delete this verification">delete</button>
       </div>
-      <div class="v-sub dim">${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · #${v.id} · click to expand</div>
+      <div class="v-sub dim"></div>
       <div class="v-detail"></div>`;
     const det = card.querySelector('.v-detail');
-    card.querySelector('.v-head').addEventListener('click', () =>
-      card.classList.toggle('open'));
-    card.querySelector('.v-sub').addEventListener('click', () =>
-      card.classList.toggle('open'));
+    const sub = card.querySelector('.v-sub');
+    const setSub = () => sub.innerHTML =
+      `${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · #${v.id} · click to ${card.classList.contains('open') ? 'collapse' : 'expand'}`;
+    setSub();
+    const toggle = () => { card.classList.toggle('open'); setSub(); };
+    card.querySelector('.v-head').addEventListener('click', toggle);
+    sub.addEventListener('click', toggle);
     const del = card.querySelector('.v-del');
     del.addEventListener('click', async (e) => {
       e.stopPropagation();
