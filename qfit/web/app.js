@@ -583,10 +583,9 @@ function loadoutCard(l, planned) {
   head.innerHTML = `
     <span class="lm-dot" style="background:${color};color:${color}"></span>
     <span class="lm-name" data-tip="${esc(l.name)}${planned ? ' → ' + esc(planned.placement || '') : ''}">${esc(l.name)}</span>
-    ${planned && planned.count > 1 ? `<span class="chip acc" data-tip="${planned.count} identical instances share one ollama load — parallel slots summed, weights counted once">×${planned.count}</span>` : ''}
     ${l.ctx_auto ? `<span class="ctx-auto" data-tip="ctx auto-tuned to ${esc(fmtCtx(l.ctx))} (native ${esc(fmtCtx(planned?.ctx_native || 0))}) to fit GPU">⚡</span>` : ''}
     ${l.downloaded === false ? '<span class="chip pull" data-tip="not pulled yet — verify will download it">pull</span>' : ''}
-    <span class="lm-total">${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
+    <span class="lm-total"${planned && planned.count > 1 ? ` data-tip="shared load: ${planned.count} identical instances — one ollama runner, slots summed, weights counted once"` : ''}>${total != null ? fmtGB(total) + ' GiB' : '…'}</span>
     <span class="lm-chev">▶</span>
     <span class="lm-x" data-tip="remove">×</span>`;
   head.addEventListener('mouseenter', () => highlightModel(l.name));
