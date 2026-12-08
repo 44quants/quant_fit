@@ -516,10 +516,10 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .npop .ok { color: #4ade80; } .npop .warn { color: var(--orange); }
 .npop .bad { color: #f87171; } .npop .dim { color: var(--dim); }
 .np-seg { display: flex; align-items: baseline; gap: 7px; padding: 1px 0; }
-.np-seg .nm { flex: none; min-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+.np-seg .nm { flex: none; width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .np-seg .pt { color: var(--dim); flex: 1; }
 .np-seg .nb, .np-row .nb { color: var(--accent); letter-spacing: -1px; flex: none; }
-.np-seg .gb { color: var(--fg); flex: none; }
+.np-seg .gb { color: var(--fg); flex: none; width: 64px; text-align: right; }
 
 /* ---------------- LIVE toggle (nav) ---------------- */
 .live-btn {
