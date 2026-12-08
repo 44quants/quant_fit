@@ -364,7 +364,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   color: #f87171; background: transparent;
   border: 1px solid rgba(248,113,113,.45); border-radius: 6px;
   padding: 4px 9px; transition: all .16s ease; }
-.v-del:hover { background: rgba(248,113,113,.14); border-color: #f87171;
+.v-del:hover { color: #f87171; background: rgba(248,113,113,.14); border-color: #f87171;
   transform: translateY(-1px); box-shadow: 0 2px 8px rgba(248,113,113,.18); }
 .v-del:active { transform: scale(.93); transition-duration: .05s; }
 .v-del[data-armed] { background: #f87171; color: #0b0e14; border-color: #f87171;
@@ -414,3 +414,4 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vbar i { display: block; height: 100%; border-radius: 3px;
   background: linear-gradient(90deg, var(--accent), #a78bfa);
   transition: width .3s ease; }
+.v-del[data-armed]:hover { color: #0b0e14; background: #f87171; transform: none; }
