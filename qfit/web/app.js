@@ -663,8 +663,6 @@ function renderLoadout() {
   const body = $('#loadout-body');
   if (!body) return;
   body.innerHTML = '';
-  const hint = $('#loadout-hint');
-  if (hint) hint.style.display = S.loadout.length ? 'none' : '';
   if (!S.loadout.length) {
     body.innerHTML = `<div class="loc-empty"><span class="big">▣</span>
       drop models here to see<br>how they'd fit</div>`;
@@ -941,9 +939,6 @@ function viewFit(root) {
         </div>
       </div>
       <div class="loadout">
-        <div class="loadout-head">
-          <h2>loadout <span class="dim" id="loadout-hint" style="font-weight:400">· drag here or onto the machine</span></h2>
-        </div>
         <div class="loadout-body" id="loadout-body"></div>
         <div class="loadout-foot" id="loadout-foot"></div>
       </div>
