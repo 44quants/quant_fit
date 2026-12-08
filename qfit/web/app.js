@@ -190,11 +190,11 @@ function regHitCard(hit) {
         tagsBox.innerHTML = `<div class="dim" style="font-size:11px">${esc(e.message)}</div>`;
         return;
       }
-      renderPalette();
+      renderRegResults();
       return;
     }
     delete S.regTags[hit.name];
-    renderPalette();
+    renderRegResults();
   });
   if (open) {
     for (const t of S.regTags[hit.name]) tagsBox.appendChild(tagRow(hit.name, t));
@@ -207,6 +207,11 @@ function regHitCard(hit) {
 function renderPalette() {
   const body = $('#pal-body');
   if (!body) return;
+  // a rebuild swaps the search input for a fresh element — carry focus
+  // and caret over so typing isn't interrupted
+  const oldInp = body.querySelector('.pal-search');
+  const refocus = oldInp && document.activeElement === oldInp
+    ? oldInp.selectionStart : null;
   body.innerHTML = '';
   if (S.tab === 'installed') {
     body.appendChild(H('div', 'pal-hint', 'drag a model onto the machine — or click to add'));
@@ -264,10 +269,22 @@ function renderPalette() {
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
     box.appendChild(inp);
     body.appendChild(box);
-    if (!S.regResults.length && S.regQuery)
-      body.appendChild(H('div', 'pal-hint', 'press enter to search'));
-    for (const hit of S.regResults) body.appendChild(regHitCard(hit));
+    body.appendChild(H('div', 'reg-results'));
+    renderRegResults();
   }
+  if (refocus != null) {
+    const ni = body.querySelector('.pal-search');
+    if (ni) { ni.focus(); ni.setSelectionRange(refocus, refocus); }
+  }
+}
+
+function renderRegResults() {
+  const box = $('.reg-results');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!S.regResults.length && S.regQuery)
+    box.appendChild(H('div', 'pal-hint', 'press enter to search'));
+  for (const hit of S.regResults) box.appendChild(regHitCard(hit));
 }
 
 let searchTimer = null;
@@ -280,7 +297,7 @@ async function doSearch() {
   } catch (e) {
     S.regResults = [];
   }
-  renderPalette();
+  renderRegResults();
 }
 
 // ------------------------------------------------------------------ drag
