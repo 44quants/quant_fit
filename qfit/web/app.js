@@ -372,7 +372,7 @@ async function planFor(models) {
   return api('/api/plan', { method: 'POST', body: { models } });
 }
 async function autoFit(l, { announce = true } = {}) {
-  if (l.offload < 1) return false;               // user pinned offload — respect it
+  if (l.offload < 1) return 'pinned';            // user pinned offload — respect it
   const p0 = await planFor(S.loadout).catch(() => null);
   if (!p0 || p0.error) return false;
   const pm0 = (p0.models || []).find(m => m.name === l.name);
@@ -416,15 +416,16 @@ async function autoFitAll({ silent = false } = {}) {
   // Greedy fixpoint: while anything is off-GPU, shrink the model with the
   // biggest ctx-dependent footprint (KV+compute) one ladder rung — the
   // ctx hog pays the ctx price so the whole loadout lands on GPU.
-  let any = false, allGpu = false;
+  let any = false, allGpu = false, lastMs = [];
   for (let round = 0; round < 30; round++) {
     const p = await planFor(S.loadout).catch(() => null);
     if (!p || p.error) break;
-    const ms = p.models || [];
+    const ms = lastMs = p.models || [];
     if (!ms.some(m => placeScore(m) < 300)) { allGpu = true; break; }
     const cand = [...ms]
       .map(m => ({ m, l: S.loadout.find(x => x.name === m.name) }))
       .filter(({ m, l }) => {
+        if (l && l.offload < 1) return false;   // pinned offload can't be ctx-fixed
         const cur = (l && l.ctx) || m.ctx_native || m.ctx;
         return CTX_LADDER.some(c => c < cur);
       })
@@ -453,8 +454,14 @@ async function autoFitAll({ silent = false } = {}) {
     }
   }
   if (!silent) {
-    if (!allGpu)
-      toast('⚠ can\'t fit everything on GPU — ctx already at minimum; offload or remove a model', true);
+    if (!allGpu) {
+      const pinned = lastMs.filter(m => placeScore(m) < 300)
+        .map(m => S.loadout.find(x => x.name === m.name))
+        .filter(l => l && l.offload < 1).map(l => l.name.split(':')[0]);
+      toast(pinned.length
+        ? `⚠ ${pinned.join(', ')} held by pinned gpu layers — set to auto to optimize`
+        : '⚠ can\'t fit everything on GPU — ctx already at minimum; offload or remove a model', true);
+    }
     else if (any) toast('⚡ optimized — ctx tuned to keep everything on GPU');
     else {
       const tuned = S.loadout.filter(l => l.ctx_auto).map(l => l.name.split(':')[0]);
@@ -532,7 +539,9 @@ function loadoutCard(l, planned) {
     fitBtn.disabled = true;
     const r = await autoFit(l);
     fitBtn.disabled = false;
-    if (r === 'stuck')
+    if (r === 'pinned')
+      toast(`${l.name.split(':')[0]} — gpu layers pinned at ${Math.round(l.offload * 100)}%; set to auto`, true);
+    else if (r === 'stuck')
       toast(`${l.name.split(':')[0]} — can't reach GPU even at min ctx; try lowering offload`, true);
     else if (!r)
       toast(`${l.name.split(':')[0]} — already on the fastest placement`);
