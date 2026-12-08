@@ -1174,7 +1174,7 @@ const npSeg = (name, part, gb, cap, cont = false) => {
   const pt = cont
     ? `<span style="color:${colorFor(name)}">└─</span> ${esc(part)}`
     : esc(name ? part : '');
-  return `<div class="np-seg"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
+  return `<div class="np-seg"${name ? ` data-tip="${esc(name)} · ${esc(part)} — ${fmtSize(gb)}"` : ''}><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
     + `<span class="pt">${pt}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
     + `<span class="gb">${fmtSize(gb)}</span></div>`;
 };

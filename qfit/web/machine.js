@@ -365,7 +365,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         const cw = Math.max(42, chipW(short) * shrink);
         if (cx + cw > maxX) break;
         const chars = Math.max(3, Math.floor((cw - 30) / 6.4));
-        const cg = el('g', { class: 'mchip', 'data-model': mn }, gg);
+        const cg = el('g', { class: 'mchip', 'data-model': mn, 'data-tip': mn }, gg);
         el('rect', { x: cx, y: cy, width: cw, height: 20, rx: 5,
                      fill: mix(colors[mn] || '#888', '#000000', 0.55),
                      stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
