@@ -85,6 +85,13 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
 
   // ---------------- board
   const board = el('g', {}, svg);
+  const clickable = (g, node) => {
+    g.classList.add('mch-node');
+    g.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (opts.onNodeClick) opts.onNodeClick(node);
+    });
+  };
   el('rect', { x: 8, y: 8, width: vw - 16, height: vh - 16, rx: 18, fill: 'url(#board-g)', class: 'mch-board' }, board);
   // decorative traces
   for (let i = 0; i < 14; i++) {
@@ -116,6 +123,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   // ---------------- CPU block
   const cpuX = 40, cpuY = 56, cpuW = 168, cpuH = 168;
   const cpu = el('g', { transform: `translate(${cpuX},${cpuY})` }, board);
+  clickable(cpu, { kind: 'cpu' });
   el('rect', { x: -10, y: -10, width: cpuW + 20, height: cpuH + 20, rx: 10, class: 'dev-frame' }, cpu);
   // socket pins
   for (let i = 0; i < 12; i++) {
@@ -171,6 +179,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     // contact pins at bottom
     el('rect', { x, y: dimmY + dimmH - 6, width: dimmW, height: 6, fill: '#c9a86a', opacity: .5 }, dg);
     dg.setAttribute('class', 'dimm');
+    clickable(dg, { kind: 'ram' });
   }
   txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY - 16, 'RAM', 'mch-title', 'middle');
   txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY + dimmH + 26,
@@ -180,6 +189,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const diskX = 706, diskY = 60;
   const diskW = Math.min(330, 940 - diskX - 14), diskH = 72;
   const disk = el('g', { transform: `translate(${diskX},${diskY})` }, board);
+  clickable(disk, { kind: 'disk' });
   el('rect', { x: 0, y: 0, width: diskW, height: diskH, rx: 8, class: 'dev-frame' }, disk);
   el('rect', { x: 10, y: 12, width: 30, height: 48, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, disk);
   el('circle', { cx: 25, cy: 36, r: 9, fill: 'none', stroke: '#39435a' }, disk);
@@ -208,6 +218,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const ramColX = diskX, ramColY = diskY + diskH + 30;
   const ramColW = diskW, ramColH = vh - ramColY - 96;
   const ramG = el('g', { transform: `translate(${ramColX},${ramColY})` }, board);
+  clickable(ramG, { kind: 'ram' });
   el('rect', { x: 0, y: 0, width: ramColW, height: ramColH, rx: 8, class: 'dev-frame' }, ramG);
   txt(ramG, 14, 20, 'SYSTEM RAM', 'mch-title');
   txt(ramG, ramColW - 12, 20, `${fmtGB(ram?.used_gb + ram?.system_gb)} / ${fmtGB(ramCap)}`, 'mch-cap', 'end');
@@ -259,6 +270,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   gpus.forEach((g, gi) => {
     const y = gpuY0 + gi * (gpuH + gpuGap);
     const gg = el('g', { transform: `translate(${gpuX0},${y})` }, board);
+    clickable(gg, { kind: 'gpu', index: g.index });
     // PCIe slot line above the card
     el('rect', { x: -6, y: -10, width: gpuW + 12, height: 5, rx: 2.5, class: 'pcie-notch' }, gg);
     // card body
@@ -383,6 +395,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const psuY = gpuY0 + gpus.length * (gpuH + gpuGap) + 6;
   if (psuY + 60 < vh) {
     const psu = el('g', { transform: `translate(${gpuX0},${psuY})` }, board);
+    clickable(psu, { kind: 'psu' });
     el('rect', { x: 0, y: 0, width: 200, height: 52, rx: 8, class: 'dev-frame' }, psu);
     for (let i = 0; i < 12; i++) {
       el('rect', { x: 14 + (i % 6) * 9, y: 12 + Math.floor(i / 6) * 12, width: 5, height: 8, rx: 1, fill: '#232b3a' }, psu);

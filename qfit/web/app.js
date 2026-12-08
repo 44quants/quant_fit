@@ -958,6 +958,11 @@ function renderMachine() {
       });
     },
   };
+  drawOpts.onNodeClick = sel => {
+    S.nodePop = (S.nodePop && S.nodePop.kind === sel.kind
+      && S.nodePop.index === sel.index) ? null : sel;
+    renderNodePop();
+  };
   drawMachine($('#machine-svg'), S.hw, slots, S.colors, drawOpts);
   // legend
   const leg = $('#machine-legend');
@@ -969,7 +974,141 @@ function renderMachine() {
       el.addEventListener('mouseleave', () => highlightModel(null));
     });
   }
+  renderNodePop();
 }
+
+// ------------------------------------------------- node inspector (btop-style)
+const abar = (f, w = 20) => {
+  f = Math.max(0, Math.min(1, f));
+  return '█'.repeat(Math.round(f * w)).padEnd(w, '░');
+};
+const npRow = (k, v, cls = '') =>
+  `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
+const npSeg = (name, part, gb, cap) =>
+  `<div class="np-seg"><span class="nm" style="color:${colorFor(name) || 'var(--dim)'}">${esc(name ? name.split(':')[0].split('/').pop() : part)}</span>`
+  + `<span class="pt">${esc(part)}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
+  + `<span class="gb">${fmtGB(gb)}</span></div>`;
+
+function nodePopContent(sel) {
+  const hw = S.hw, env = hw.ollama_env || {};
+  const slot = k => (S.plan?.slots || []).find(s => s.kind === k);
+  const gpuSlot = i => (S.plan?.slots || []).find(s => s.kind === 'gpu' && s.index === i);
+  const out = { title: '', body: '' };
+  if (sel.kind === 'gpu') {
+    const i = sel.index;
+    const hwg = (hw.gpus || []).find(g => g.index === i) || {};
+    const s = gpuSlot(i);
+    const used = s ? s.used_gb + s.system_gb : hwg.used_gb || 0;
+    const cap = s ? s.capacity_gb : hwg.vram_gb || 0;
+    out.title = `GPU ${i} · ${esc(hwg.name || 'gpu')}`;
+    out.body = npRow('bus', esc(hwg.bus_id || '—'), 'dim')
+      + npRow('vram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtGB(used)} / ${fmtGB(cap)}`)
+      + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtGB(hwg.used_gb)} used · ${fmtGB(hwg.free_gb)} free`, 'dim');
+    const segs = (s?.segments || []);
+    if (segs.length) {
+      out.body += `<div class="np-sec">▸ planned layout</div>`;
+      const byM = {};
+      for (const sg of segs) (byM[sg.model] = byM[sg.model] || []).push(sg);
+      for (const [mn, list] of Object.entries(byM))
+        for (const sg of list) out.body += npSeg(mn, sg.part, sg.gb, cap);
+    }
+    const res = (S.ps?.models || []);
+    if (res.length)
+      out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
+        + res.map(m => npRow(esc(m.name.split(':')[0]), `${fmtGB((m.size_vram || 0) / 1e9)} vram`, '')).join('');
+    out.body += `<div class="np-sec">▸ engine</div>`
+      + npRow('kv cache', esc(env.OLLAMA_KV_CACHE_TYPE || 'f16'))
+      + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off')
+      + npRow('ctx cap', env.OLLAMA_CONTEXT_LENGTH || 'native');
+  } else if (sel.kind === 'ram') {
+    const s = slot('ram');
+    const cap = s ? s.capacity_gb : hw.ram_total_gb;
+    const used = s ? s.used_gb + s.system_gb : hw.ram_used_gb;
+    out.title = 'SYSTEM RAM';
+    out.body = npRow('ram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtGB(used)} / ${fmtGB(cap)}`)
+      + npRow('live', `<span class="dim">proc →</span> ${fmtGB(hw.ram_used_gb)} used`, 'dim')
+      + npRow('reserve', fmtGB(hw.reserve?.ram_gb || 0), 'dim');
+    const segs = s?.segments || [];
+    if (segs.length) {
+      out.body += `<div class="np-sec">▸ planned layout</div>`;
+      for (const sg of [{ model: '', part: 'system', gb: s.system_gb }, ...segs])
+        if (sg.gb > 0.05) out.body += npSeg(sg.model, sg.part, sg.gb, cap);
+    }
+    const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
+    if (off.length)
+      out.body += `<div class="np-sec">▸ cpu-served</div>`
+        + off.map(m => npRow(esc(m.name.split(':')[0]), esc(m.placement), 'warn')).join('');
+  } else if (sel.kind === 'cpu') {
+    out.title = `CPU · ${esc((hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)/g, ''))}`;
+    out.body = npRow('silicon', `${hw.cpu_cores || '?'} cores · ${hw.cpu_threads || '?'} threads`)
+      + npRow('kernel', esc(hw.os_name || ''), 'dim')
+      + npRow('clock', esc((hw.cpu_name || '').match(/@\s*[\d.]+GHz/)?.[0]?.replace('@', '').trim() || '—'));
+    const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
+    if (off.length) {
+      out.body += `<div class="np-sec">▸ cpu-served (planned)</div>`
+        + off.map(m => npRow(esc(m.name.split(':')[0]), esc(m.placement), 'warn')).join('');
+    }
+    const ramSegs = (slot('ram')?.segments || []).filter(sg => /host|experts|cpu-map/.test(sg.part));
+    if (ramSegs.length) {
+      out.body += `<div class="np-sec">▸ cpu-mapped tensors</div>`;
+      for (const sg of ramSegs) out.body += npSeg(sg.model, sg.part, sg.gb, hw.ram_total_gb);
+    }
+    out.body += `<div class="np-sec">▸ engine</div>`
+      + npRow('num_parallel', env.OLLAMA_NUM_PARALLEL || '1')
+      + npRow('max queue', env.OLLAMA_MAX_QUEUE || '—')
+      + npRow('keep_alive', esc(env.OLLAMA_KEEP_ALIVE || '—'));
+  } else if (sel.kind === 'disk') {
+    const tot = hw.disk_total_gb || 0, free = hw.disk_free_gb || 0, used = tot - free;
+    out.title = `MODEL STORE · ${esc(hw.ollama_models_dir || '~/.ollama')}`;
+    out.body = npRow('disk', `<span class="nb">${abar(used / Math.max(1, tot))}</span> ${fmtGB(used)} / ${fmtGB(tot)}`)
+      + npRow('free', `${fmtGB(free)} GiB`, used / tot > .9 ? 'bad' : 'ok');
+    const inst = [...(S.models || [])].sort((a, b) => b.size_gb - a.size_gb).slice(0, 10);
+    if (inst.length) {
+      out.body += `<div class="np-sec">▸ installed — ${inst.length}${(S.models || []).length > 10 ? ` of ${S.models.length}` : ''} models · Σ ${fmtGB(S.models.reduce((a, m) => a + (m.size_gb || 0), 0))}</div>`;
+      for (const m of inst) out.body += npRow(esc(m.name.split(':')[0]), `${fmtGB(m.size_gb)} GiB`);
+    }
+    const pulling = Object.entries(S.pulls || {})
+      .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
+    if (pulling.length)
+      out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
+        npRow(esc(n.split(':')[0]), `${v.pct ?? '…'}%${v.total_gb ? ` · ${v.done_gb}/${v.total_gb} GiB` : ''}`, 'warn')).join('');
+  } else if (sel.kind === 'psu') {
+    out.title = 'PSU · POWER DELIVERY';
+    const nGpu = (hw.gpus || []).length;
+    out.body = `<div class="np-sec">▸ rails</div>`
+      + npRow('accelerators', `${nGpu}× ${esc((hw.gpus?.[0]?.name || 'gpu').replace(/NVIDIA GeForce /, ''))}`)
+      + npRow('host silicon', `${hw.cpu_cores || '?'}c ${esc((hw.cpu_name || '').split(' ').pop() || 'cpu')}`)
+      + npRow('est draw', `<span class="dim">~${nGpu * 350 + 175}W peak · no sensor — nvidia-smi power n/a</span>`, 'dim')
+      + `<div class="np-sec">▸ status leds</div>`
+      + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off')
+      + npRow('spread sched', env.OLLAMA_SCHED_SPREAD === 'true' ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off')
+      + npRow('ollama', esc(`v${hw.ollama_version || '?'} · ${hw.ollama_up ? 'up' : 'DOWN'}`), hw.ollama_up ? 'ok' : 'bad')
+      + `<div class="np-sec">▸ verdict</div>`
+      + npRow('the fit', esc(S.plan?.verdict || 'no loadout'), S.plan?.fits ? 'ok' : 'warn');
+  }
+  return out;
+}
+
+function renderNodePop() {
+  const stage = $('.stage');
+  if (!stage) return;
+  let p = $('#node-pop');
+  if (!S.nodePop) { if (p) p.remove(); return; }
+  const c = nodePopContent(S.nodePop);
+  if (!p) {
+    p = H('div', 'npop'); p.id = 'node-pop';
+    p.addEventListener('click', ev => ev.stopPropagation());
+    stage.appendChild(p);
+  }
+  p.innerHTML = `<div class="np-head"><span>▓▒░ ${c.title}</span><span class="np-x" data-tip="close">×</span></div>`
+    + c.body + `<div class="np-cursor">▌</div>`;
+  p.querySelector('.np-x').addEventListener('click', () => {
+    S.nodePop = null; renderNodePop();
+  });
+}
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && S.nodePop) { S.nodePop = null; renderNodePop(); }
+});
 
 // ------------------------------------------------------------------ verify
 async function startVerify() {
