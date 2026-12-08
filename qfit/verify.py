@@ -169,6 +169,7 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
                 rec["error"] = "model did not appear in ollama ps"
         except Exception as e:
             rec["error"] = str(e)[:300]
+            ev(VerifyEvent("pull", name, "pull failed", {"status": "error"}))
             ev(VerifyEvent("error", name, str(e)[:200]))
         results["models"].append(rec)
 

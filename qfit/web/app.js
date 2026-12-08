@@ -10,7 +10,7 @@ const S = window.QFIT = {
   loadout: [],            // [{name, ctx, kv_type, offload, parallel}]
   plan: null, pulls: {},
   colors: {},             // model -> hex
-  tab: 'installed',
+  tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
   verifying: false, verifyLog: [], verifyArm: 0,
   serverKv: 'q8_0', ctxCap: 0, ctxDefault: 8192,
@@ -220,7 +220,7 @@ function renderPalette() {
   body.innerHTML = '';
   if (S.tab === 'installed') {
     body.appendChild(H('div', 'pal-hint', 'drag a model onto the machine — or click to add'));
-    const pullAny = Object.entries(S.pulls).filter(([k, v]) => v.status !== 'done' && v.status !== 'error');
+    const pullAny = Object.entries(S.pulls).filter(([k, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pullAny.length) {
       const pb = H('div', 'pull-prog');
       pb.innerHTML = pullAny.map(([n, s]) => `
@@ -239,13 +239,34 @@ function renderPalette() {
       const m = n.split(':')[0].match(/-(\d+)([km])$/i);
       return m ? +m[1] * (m[2].toLowerCase() === 'm' ? 1024 : 1) : 0;
     };
+    // sort control — persisted across sessions
+    const [sk, sd] = S.palSort.split('-');
+    const srt = H('div', 'pal-sort');
+    srt.innerHTML = `<span class="dim">sort</span>` + ['name', 'size'].map(k =>
+      `<button class="srt${k === sk ? ' on' : ''}" data-k="${k}">${k}${k === sk ? (sd === 'asc' ? ' ↑' : ' ↓') : ''}</button>`).join('');
+    srt.querySelectorAll('.srt').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.k;
+      S.palSort = k === sk ? `${k}-${sd === 'asc' ? 'desc' : 'asc'}`
+        : `${k}-${k === 'name' ? 'asc' : 'desc'}`;
+      localStorage.setItem('qfit-sort', S.palSort);
+      renderPalette();
+    }));
+    body.appendChild(srt);
     const groups = new Map();
     for (const m of S.models) {
       const f = fam(m.name);
       if (!groups.has(f)) groups.set(f, []);
       groups.get(f).push(m);
     }
-    for (const [f, ms] of groups) {
+    const dir = sd === 'asc' ? 1 : -1;
+    const gkey = ms => S.palSort.startsWith('name')
+      ? fam(ms[0].name).toLowerCase()
+      : Math.max(...ms.map(m => m.size_gb || 0));
+    const sorted = [...groups.entries()].sort((a, b) => {
+      const ka = gkey(a[1]), kb = gkey(b[1]);
+      return (typeof ka === 'string' ? ka.localeCompare(kb) : ka - kb) * dir;
+    });
+    for (const [f, ms] of sorted) {
       // same weights, different baked ctx (qwen4-256k ≡ qwen4-1m) → ONE
       // card; distinct quants/sizes (smollm2 135m vs 360m) stay separate
       const uniq = new Map();
@@ -259,8 +280,11 @@ function renderPalette() {
           } else prev.aliases.push(m.name);
         }
       }
-      const cards = [...uniq.values()].map(({ m, aliases }) =>
-        modelCard(m, aliases));
+      const cards = [...uniq.values()]
+        .sort((a, b) => S.palSort.startsWith('name')
+          ? a.m.name.localeCompare(b.m.name) * dir
+          : ((a.m.size_gb || 0) - (b.m.size_gb || 0)) * dir)
+        .map(({ m, aliases }) => modelCard(m, aliases));
       if (cards.length > 1) {
         const g = H('div', 'pal-group');
         g.appendChild(H('h5', null, `${esc(f)} <span class="dim">${cards.length} variants</span>`));
@@ -824,7 +848,7 @@ function renderMachine() {
       if (n === hlModel) return;
       hlModel = n;
       // cheap highlight: toggle classes, no redraw (keeps hover state)
-      $('#machine-svg').querySelectorAll('.seg').forEach(el => {
+      $('#machine-svg').querySelectorAll('.seg,.mchip').forEach(el => {
         const m = el.dataset.model;
         el.classList.toggle('hl', !!n && m === n);
         el.classList.toggle('dimmed', !!n && m !== n);

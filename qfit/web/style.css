@@ -429,3 +429,18 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 #btn-verify.arm { background: var(--orange); border-color: var(--orange); color: #140a02;
   animation: arm-pulse 1.2s ease-in-out infinite; }
 @keyframes arm-pulse { 50% { filter: brightness(1.18); } }
+/* segment + chip hover affordance */
+.seg { cursor: default; }
+.seg:hover { stroke: rgba(255,255,255,.85); stroke-width: 1.1; }
+.seg.dimmed:hover { opacity: .5; }
+.mchip { cursor: default; transition: opacity .15s; }
+.mchip.dimmed { opacity: .3; }
+.mchip.hl rect:first-child, .mchip:hover rect:first-child { filter: brightness(1.45); }
+.offload-badge { cursor: default; }
+/* installed sort control */
+.pal-sort { display: flex; align-items: center; gap: 5px; margin: 6px 0 2px;
+  font: 9.5px var(--mono); }
+.pal-sort .srt { padding: 2px 8px; font: 9.5px var(--mono); border-radius: 5px;
+  border: 1px solid var(--line); background: transparent; color: var(--dim); }
+.pal-sort .srt.on { color: var(--accent); border-color: rgba(94,234,212,.35); }
+.pal-sort .srt:hover { border-color: var(--accent); color: var(--accent); }

@@ -196,6 +196,7 @@ class State:
 def _pull_worker(state: State, name: str) -> None:
     def prog(ev: dict) -> None:
         st = state.pulls.get(name, {})
+        st["ts"] = time.time()
         st["status"] = ev.get("status", st.get("status", ""))
         if ev.get("total") and ev.get("completed") is not None:
             st["pct"] = round(100 * ev["completed"] / ev["total"], 1)
@@ -226,6 +227,7 @@ def _verify_worker(state: State, specs: list[ModelSpec], body: VerifyBody) -> No
                                "model": e.model, "msg": e.msg, "data": e.data})
             if e.kind == "pull":
                 st = state.pulls.setdefault(e.model, {})
+                st["ts"] = time.time()
                 st["status"] = e.data.get("status") or e.msg or "pulling"
                 if e.data.get("pct") is not None:
                     st["pct"] = e.data["pct"]
@@ -462,6 +464,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/pulls")
     def pulls():
+        now = time.time()
+        for v in state.pulls.values():
+            if v.get("status") not in ("done", "error", "stale") \
+                    and now - v.get("ts", now) > 600:
+                v["status"] = "stale"      # pull died mid-flight — stop showing it
         return {"pulls": state.pulls}
 
     @app.post("/api/models/{name:path}/unload")

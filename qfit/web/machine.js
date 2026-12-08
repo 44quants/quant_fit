@@ -100,7 +100,10 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const segHover = (e, seg, slotName) => {
     if (!opts.onSegHover) return;
     if (e.type === 'mouseenter') {
-      opts.onSegHover(`${seg.model} · ${seg.part} · ${fmtGB(seg.gb)} GiB on ${slotName}`, e);
+      const what = seg.model
+        ? `${seg.model} · ${seg.part}`
+        : 'system reserved';
+      opts.onSegHover(`${what} · ${fmtGB(seg.gb)} GiB on ${slotName}`, e);
       opts.onModelHover && opts.onModelHover(seg.model);
     } else if (e.type === 'mousemove') {
       opts.onSegHoverMove && opts.onSegHoverMove(e);
@@ -125,11 +128,30 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const cpuName = (hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)| CPU/g, '').replace(/@.*/, '').trim();
   wrapText(cpu, cpuName, cpuW / 2, 80, cpuW - 30, 'mch-cap', 'middle');
   txt(cpu, cpuW / 2, cpuH - 24, `${hw.cpu_cores || '?'}c · ${hw.cpu_threads || '?'}t`, 'mch-label', 'middle');
-  // CPU activity hint — any cpu offload in plan?
+  // CPU offload badge — models whose layers spilled into RAM
   const cpuSegs = (ram?.segments || []).filter(s => s.part === 'weights' || s.part === 'kv');
   if (cpuSegs.length) {
-    txt(cpu, cpuW / 2, cpuH - 8, `▲ ${cpuSegs.length} model${cpuSegs.length > 1 ? 's' : ''} offloaded`, 'mch-cap', 'middle')
+    const byModel = {};
+    for (const s of cpuSegs) byModel[s.model] = (byModel[s.model] || 0) + s.gb;
+    const names = Object.keys(byModel);
+    const bw = 116, bh = 17, bx = cpuW / 2 - bw / 2, by = 106;
+    const bg = el('g', { class: 'offload-badge' }, cpu);
+    el('rect', { x: bx, y: by, width: bw, height: bh, rx: 8.5,
+                 fill: '#181b24', stroke: 'var(--yellow)', 'stroke-width': .9 }, bg);
+    txt(bg, cpuW / 2, by + 12.5,
+        `▲ ${names.length} model${names.length > 1 ? 's' : ''} → CPU`, 'mch-cap', 'middle')
       .style.fill = 'var(--yellow)';
+    const det = names.map(n =>
+      `${n.split(':')[0].split('/').pop()} ${fmtGB(byModel[n])} GiB`).join(' · ');
+    const hov = e => {
+      if (!opts.onSegHover) return;
+      if (e.type === 'mouseleave') { opts.onSegHover(null); return; }
+      opts.onSegHover(`CPU offload — ${det} held in system RAM (slower inference)`, e);
+      if (e.type === 'mousemove' && opts.onSegHoverMove) opts.onSegHoverMove(e);
+    };
+    bg.addEventListener('mouseenter', hov);
+    bg.addEventListener('mousemove', hov);
+    bg.addEventListener('mouseleave', hov);
   }
 
   // ---------------- RAM DIMMs (visual) — next to CPU
@@ -172,7 +194,8 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
 
   // pending downloads note
   const pulling = opts.pulling || {};
-  const pullNames = Object.keys(pulling).filter(k => pulling[k].status !== 'done');
+  const pullNames = Object.keys(pulling).filter(k =>
+    !['done', 'error', 'stale'].includes(pulling[k].status));
   if (pullNames.length) {
     const p0 = pulling[pullNames[0]];
     txt(disk, 52, diskH + 18,
@@ -209,11 +232,9 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         class: 'seg' + segCls(s, hl), rx: 1.5,
         fill, 'data-model': s.model || '',
       }, ramSeg);
-      if (s.model) {
-        r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
-        r.addEventListener('mousemove', e => segHover(e, s, 'RAM'));
-        r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
-      }
+      r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
+      r.addEventListener('mousemove', e => segHover(e, s, 'RAM'));
+      r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
       if (h > 13 && s.gb > 0.3) {
         const t = txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
             `${s.model ? s.model.split(':')[0].split('/').pop().slice(0, 14) : 'system'} ${fmtGB(s.gb)}`,
@@ -307,11 +328,9 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         class: 'seg' + segCls(s, hl),
         fill, 'data-model': s.model || '',
       }, segG);
-      if (s.model) {
-        r.addEventListener('mouseenter', e => segHover(e, s, `GPU ${g.index}`));
-        r.addEventListener('mousemove', e => segHover(e, s, `GPU ${g.index}`));
-        r.addEventListener('mouseleave', e => segHover(e, s, `GPU ${g.index}`));
-      }
+      r.addEventListener('mouseenter', e => segHover(e, s, `GPU ${g.index}`));
+      r.addEventListener('mousemove', e => segHover(e, s, `GPU ${g.index}`));
+      r.addEventListener('mouseleave', e => segHover(e, s, `GPU ${g.index}`));
       if (w > 46 && s.gb > 0.3) {
         const first = s.model && !segs.slice(0, segs.indexOf(s)).some(p => p.model === s.model);
         const lbl = s.model
