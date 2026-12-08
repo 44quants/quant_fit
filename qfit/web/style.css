@@ -361,9 +361,17 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vr-note { font-size: 10.5px; font-family: var(--mono); color: var(--dim);
   margin-top: 5px; padding: 5px 8px; background: rgba(255,255,255,.02);
   border-left: 2px solid var(--line2); border-radius: 3px; }
-.v-del { cursor: pointer; color: var(--dim); font: 700 13px/1 var(--mono);
-  padding: 1px 6px; border-radius: 5px; user-select: none; }
-.v-del:hover { color: #f87171; background: rgba(248,113,113,.12); }
-.v-del[data-armed] { color: #f87171; background: rgba(248,113,113,.15); }
+.v-del { cursor: pointer; font: 600 10px/1 var(--mono); letter-spacing: .05em;
+  color: #f87171; background: transparent;
+  border: 1px solid rgba(248,113,113,.45); border-radius: 6px;
+  padding: 4px 9px; transition: all .16s ease; }
+.v-del:hover { background: rgba(248,113,113,.14); border-color: #f87171;
+  transform: translateY(-1px); box-shadow: 0 2px 8px rgba(248,113,113,.18); }
+.v-del:active { transform: scale(.93); transition-duration: .05s; }
+.v-del[data-armed] { background: #f87171; color: #0b0e14; border-color: #f87171;
+  animation: vdel-pulse 1s ease-in-out infinite; }
+@keyframes vdel-pulse {
+  0%,100% { box-shadow: 0 0 0 0 rgba(248,113,113,.45); }
+  50% { box-shadow: 0 0 0 5px rgba(248,113,113,0); } }
 .toast.warn { border-color: rgba(251,191,36,.5); color: #fbbf24; }
 .ctx-auto { color: var(--accent); cursor: default; }

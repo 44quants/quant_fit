@@ -817,7 +817,7 @@ async function renderVerifyView(root) {
         ${names.map(n => `<span class="v-model" data-tip="${esc(n)}">${esc(n.split(':')[0])}</span>`).join('')}
         <span class="grow"></span>
         ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">±${avg}%</span>` : ''}
-        <span class="v-del" data-tip="delete this verification">×</span>
+        <button class="v-del" data-tip="delete this verification">delete</button>
       </div>
       <div class="v-sub dim">${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · #${v.id} · click to expand</div>
       <div class="v-detail"></div>`;
@@ -833,7 +833,7 @@ async function renderVerifyView(root) {
         del.dataset.armed = '1';
         del.textContent = 'sure?';
         setTimeout(() => {
-          if (del.isConnected) { delete del.dataset.armed; del.textContent = '×'; }
+          if (del.isConnected) { delete del.dataset.armed; del.textContent = 'delete'; }
         }, 2500);
         return;
       }
