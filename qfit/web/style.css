@@ -246,7 +246,7 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .drop-target { fill: rgba(94,234,212,.06); stroke: var(--accent); stroke-dasharray: 5 4; }
 
 /* ---------- verify page ---------- */
-.verify-wrap { max-width: 1100px; margin: 0 auto; padding: 16px 12px 60px; overflow-y: auto; height: 100%; }
+.verify-wrap { padding: 16px 20px 60px; overflow-y: auto; height: 100%; box-sizing: border-box; }
 .vlive { border: 1px solid var(--line2); border-radius: var(--r); padding: 12px; margin-bottom: 14px; background: var(--bg2); }
 .vlive-log { font-family: var(--mono); font-size: 11px; max-height: 220px; overflow-y: auto; margin-top: 8px; }
 .vlive-log .le { padding: 2px 0; border-bottom: 1px solid rgba(255,255,255,.03); }
@@ -364,3 +364,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .vr-note { font-size: 10.5px; font-family: var(--mono); color: var(--dim);
   margin-top: 5px; padding: 5px 8px; background: rgba(255,255,255,.02);
   border-left: 2px solid var(--line2); border-radius: 3px; }
+.v-del { cursor: pointer; color: var(--dim); font: 700 13px/1 var(--mono);
+  padding: 1px 6px; border-radius: 5px; user-select: none; }
+.v-del:hover { color: #f87171; background: rgba(248,113,113,.12); }
+.v-del[data-armed] { color: #f87171; background: rgba(248,113,113,.15); }

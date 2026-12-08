@@ -783,6 +783,7 @@ async function renderVerifyView(root) {
         ${names.map(n => `<span class="v-model" data-tip="${esc(n)}">${esc(n.split(':')[0])}</span>`).join('')}
         <span class="grow"></span>
         ${avg != null ? `<span class="chip ${avg < 8 ? 'acc' : avg < 20 ? 'warn' : 'pull'}">±${avg}%</span>` : ''}
+        <span class="v-del" data-tip="delete this verification">×</span>
       </div>
       <div class="v-sub dim">${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · #${v.id} · click to expand</div>
       <div class="v-detail"></div>`;
@@ -791,6 +792,21 @@ async function renderVerifyView(root) {
       card.classList.toggle('open'));
     card.querySelector('.v-sub').addEventListener('click', () =>
       card.classList.toggle('open'));
+    const del = card.querySelector('.v-del');
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!del.dataset.armed) {  // first click arms, second confirms
+        del.dataset.armed = '1';
+        del.textContent = 'sure?';
+        setTimeout(() => {
+          if (del.isConnected) { delete del.dataset.armed; del.textContent = '×'; }
+        }, 2500);
+        return;
+      }
+      await api(`/api/verifications/${v.id}`, { method: 'DELETE' });
+      card.remove();
+      if (!box.children.length) renderVerifyView(root);
+    });
     det.innerHTML = models.map(vrModel).join('');
     box.appendChild(card);
   }

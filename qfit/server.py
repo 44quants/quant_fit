@@ -318,7 +318,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "POST /api/plan": "{models:[{name,ctx,kv_type,offload,parallel}]} → layout",
                 "POST /api/verify": "{models:[...], keep_loaded} → real load test",
                 "GET /api/verify/status": "verify job state",
-                "GET /api/verifications": "history",
+                "GET|DELETE /api/verifications[/{id}]": "history",
                 "POST /api/models/{name}/unload": "evict from VRAM",
                 "GET /api/ps": "resident models",
                 "GET|PUT|DELETE /api/loadouts[/{name}]": "saved plans",
@@ -507,6 +507,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def verification(vid: int):
         v = state.db.verification(vid)
         return v or JSONResponse({"error": "not found"}, 404)
+
+    @app.delete("/api/verifications/{vid}")
+    def del_verification(vid: int):
+        return {"ok": state.db.delete_verification(vid)}
 
     # ---------------- loadouts
 

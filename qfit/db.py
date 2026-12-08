@@ -58,6 +58,13 @@ class DB:
                 "plan": json.loads(r["plan_json"]),
                 "results": json.loads(r["results_json"])}
 
+    def delete_verification(self, vid: int) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM verifications WHERE id=?",
+                                   (vid,))
+            self._db.commit()
+            return cur.rowcount > 0
+
     def save_loadout(self, name: str, spec: dict) -> None:
         with self._lock:
             self._db.execute(
