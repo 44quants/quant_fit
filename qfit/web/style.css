@@ -159,7 +159,7 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
   transition: box-shadow .18s ease, border-color .18s ease, color .18s ease; }
 .dlg-a .go { border-color: var(--accent); color: var(--accent);
   transition: box-shadow .18s ease, border-color .18s ease, color .18s ease; }
-.ctx-tag { font-style: normal; color: var(--dim); font-size: 10px; cursor: help; }
+.ctx-tag { font-style: normal; font-weight: 400; color: var(--dim); cursor: help; }
 .dlg-a .danger:hover { color: #ff6b81;
   box-shadow: 0 0 10px rgba(224,49,79,.55), inset 0 0 6px rgba(224,49,79,.25); }
 .dlg-a .go:hover { color: #8ff5e3;
