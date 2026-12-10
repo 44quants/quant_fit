@@ -77,6 +77,33 @@ async function liveUnload(name) {
   delete S.busy[name];
   renderPalette(); renderMachine(); renderLoadout();
 }
+// confirmation popup before a real load — this is live hardware, not a sim
+function confirmLoad(name) {
+  const m = (S.models || []).find(x => x.name === name);
+  const ov = H('div', 'ovl');
+  ov.innerHTML = `<div class="dlg">
+    <div class="dlg-t">load ${esc(dispName(name))}?</div>
+    <div class="dlg-b">
+      you're in <b>live mode</b> — this really loads the model into ollama:
+      ${m?.size_gb ? `about <b>${fmtSize(m.size_gb)}</b> is claimed on the ` : 'memory is claimed on the '}
+      physical GPU(s) and the model stays resident until you unload it or
+      its keep-alive expires. load time ranges from seconds to minutes
+      depending on size.
+    </div>
+    <div class="dlg-a">
+      <button class="go">load</button>
+      <button>cancel</button>
+    </div></div>`;
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  const [ok, no] = ov.querySelectorAll('button');
+  ok.addEventListener('click', () => { close(); liveLoad(name); });
+  no.addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(ov);
+  ok.focus();
+}
 // confirmation popup before a real unload — spells out the consequences
 function confirmUnload(m) {
   const ov = H('div', 'ovl');
@@ -261,7 +288,7 @@ function modelCard(m, aliases = []) {
   c.addEventListener('click', () => {
     if (c._dragged || S.busy[m.name]) return;
     if (!S.live) { addToLoadout({ name: m.name, size_gb: m.size_gb, size_gib: m.size_gib }); return; }
-    if (!ps) liveLoad(m.name);   // resident cards: unload lives on the right panel
+    if (!ps) confirmLoad(m.name);   // resident cards: unload lives on the right panel
   });
   return c;
 }
@@ -482,7 +509,7 @@ function attachDrag(el, spec) {
       if (drag?.started && over) {
         if (S.live) {
           if (!isResident(drag.spec.name) && !S.busy[drag.spec.name])
-            liveLoad(drag.spec.name);
+            confirmLoad(drag.spec.name);
         } else addToLoadout(drag.spec);
       }
       el._dragged = !!drag?.started;

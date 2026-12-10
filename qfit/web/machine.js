@@ -381,21 +381,29 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       el('circle', { r: 2.4, fill: hasModels ? 'var(--accent)' : '#39435a' }, fg);
     });
 
-    // shroud header: name + stats (right zone)
+    // shroud header — one line: "GPU n  RTX 3090" left, "used / cap · pct" right
     const rx = gpuW * 0.56;
-    txt(gg, rx, 24, `GPU ${g.index}`, 'mch-title');
-    txt(gg, rx, 42, shortGpu(g.name), 'mch-big');
+    const gTitle = txt(gg, rx, 26, '', 'mch-big');
+    gTitle.textContent = '';
+    const _gi = el('tspan', { class: 'mch-title' }, gTitle);
+    _gi.textContent = `GPU ${g.index}`;
+    const _gn = el('tspan', { dx: 10 }, gTitle);
+    _gn.textContent = shortGpu(g.name);
     const usedPct = g.pct;
-    txt(gg, gpuW - 18, 24, `${fmtGB(g.used_gb + g.system_gb)} / ${fmtGB(g.capacity_gb)} GiB`, 'mch-label', 'end');
-    txt(gg, gpuW - 18, 40, `${usedPct.toFixed(0)}%`, 'mch-cap', 'end')
-      .style.fill = usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)';
+    const gCap = txt(gg, gpuW - 18, 26, '', 'mch-label', 'end');
+    gCap.textContent = '';
+    const _cu = el('tspan', {}, gCap);
+    _cu.textContent = `${fmtGB(g.used_gb + g.system_gb)} / ${fmtGB(g.capacity_gb)} GiB`;
+    const _cp = el('tspan', { dx: 8 }, gCap);
+    _cp.textContent = `${usedPct.toFixed(0)}%`;
+    _cp.style.fill = usedPct > 95 ? 'var(--red)' : usedPct > 80 ? 'var(--yellow)' : 'var(--fg2)';
 
-    // docked model chips — scale to fit, wrap to a second row if needed
+    // docked model chips — scale to fit, wrap into extra rows as needed
     const docked = [...new Set(g.segments.map(s => s.model))];
     const shorts = docked.map(mn => (opts.displayName || (n => n.split(':')[0].split('/').pop()))(mn));
     const chipW = s => Math.min(150, 34 + Math.min(s.length, 18) * 6.4);
     const maxX = gpuW - 16;
-    let cx = rx, cy = 44, i = 0;
+    let cx = rx, cy = 38, i = 0;
     while (i < docked.length && cy + 20 <= gpuH - 46) {   // stop above the VRAM caption
       const room = maxX - cx;
       let used = 0, j = i;
