@@ -1211,10 +1211,6 @@ function renderLive() {
       + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
       + `<div class="llr"><span>processor</span><b${partialGpu ? ' data-tip="ps counts host-RAM bytes as \'CPU\' — for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute"' : ''}>${esc(m.processor || '—')}</b></div>`
       + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
-      + (partialGpu && cmGb > 0.3
-        ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
-        : partialGpu && ram > 0.3
-          ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
       + (() => {
         const labels = { native: 'native max', env: 'env cap', modelfile: 'modelfile param',
                          default: 'ollama default', explicit: 'num_ctx at load' };
@@ -1234,6 +1230,11 @@ function renderLive() {
         return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
           `<i class="ctx-tag" data-tip="${esc(tip)}">(${esc(m.ctx_tag)})</i></b></div>`;
       })()
+      // notes row — last; collect any notes for this model here
+      + (partialGpu && cmGb > 0.3
+        ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
+        : partialGpu && ram > 0.3
+          ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);

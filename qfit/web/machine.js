@@ -367,11 +367,12 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       ug.addEventListener('mousemove', uhov);
       ug.addEventListener('mouseleave', uhov);
     }
-    // three fans, evenly spaced across the shroud zone
-    const fanY = gpuH / 2 + 12;
-    [gpuW * 0.13, gpuW * 0.245, gpuW * 0.36].forEach(fx => {
+    // three fans in the clear band between the top row (util strip /
+    // model chips) and the VRAM bar — tops align with the chip row
+    const fanY = 70;
+    [gpuW * 0.23, gpuW * 0.335, gpuW * 0.44].forEach(fx => {
       const fg = el('g', { transform: `translate(${fx},${fanY})`, class: 'fan' + (hasModels ? ' on' : '') }, gg);
-      el('circle', { r: 34, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
+      el('circle', { r: 32, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
       const blades = el('g', { class: 'blades' }, fg);
       for (let b = 0; b < 7; b++) {
         el('path', { d: 'M0 0 C 7 -12 20 -14 27 -8 C 18 -6 9 -3 0 0 Z', fill: '#2b3547',
