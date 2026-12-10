@@ -27,7 +27,7 @@ from pydantic import BaseModel
 from . import __version__, registry, sizing
 from .config import Config, ensure_token
 from .db import DB
-from .hw import Gpu, Hardware, detect, ollama_server_env
+from .hw import Gpu, Hardware, detect, ollama_server_env, runner_vram
 from .ollama import (OllamaClient, model_name_ok, registry_name, base_tag,
                      canon_name)
 from . import resolve, verify as verify_mod
@@ -216,40 +216,56 @@ class State:
         except Exception:
             return {}
         by_name = {canon_name(p.get("name") or ""): p for p in ps}
+        rv = runner_vram()
+        rv_tot = sum(rv.values())
+        ps_tot = sum((p.get("size_vram") or 0) for p in ps)
         out = {}
         for r in reqs:
             p = by_name.get(canon_name(r.name))
             if (p and r.offload >= 0.999 and r.parallel == 1
                     and (p.get("context_length") or 0) == r.ctx):
-                vram = (p.get("size_vram") or 0) / 1024 ** 3
-                out[r.name] = {
-                    "vram_gb": vram,
-                    "ram_gb": max(0.0, (p.get("size") or 0) / 1024 ** 3
-                                  - vram),
-                }
+                ps_vram = p.get("size_vram") or 0
+                # host share stays ps-derived (cpu-mapped tables etc.);
+                # vram side prefers measured runner bytes — ps size_vram
+                # under-reports multi-blob archs by GiBs
+                res = {"ram_gb": max(0.0, ((p.get("size") or 0)
+                                           - ps_vram) / 1024 ** 3)}
+                if rv_tot > 0 and ps_tot > 0:
+                    w = ps_vram / ps_tot
+                    res["vram_gb"] = rv_tot * w
+                    res["per_gpu"] = {i: gb * w for i, gb in rv.items()}
+                else:
+                    res["vram_gb"] = ps_vram / 1024 ** 3
+                out[r.name] = res
         return out
 
     def _release_resident(self, hw: Hardware, names: set[str]) -> None:
         """Simulation semantics: a model being (re)placed by the plan frees
         its currently-resident footprint first — otherwise nvidia-smi's
         used_gb double-counts it and the plan wrongly reports no room.
-        ollama doesn't report the per-GPU split, so release ∝ current
-        usage (same attribution as the live view)."""
+        measured per-GPU runner bytes (nvidia-smi compute-apps) release
+        exactly; without them fall back to releasing ∝ current usage."""
         try:
             ps = self.ollama.ps()
         except Exception:
             return
         want = {canon_name(n) for n in names}
+        rv = runner_vram()
+        ps_tot = sum((p.get("size_vram") or 0) for p in ps)
         used_tot = sum(g.used_gb for g in hw.gpus)
         if used_tot <= 0:
             return
         for p in ps:
             if canon_name(p.get("name") or "") not in want:
                 continue
-            vram = (p.get("size_vram") or 0) / (1024 ** 3)
-            ram_part = max(0.0, (p.get("size") or 0) / (1024 ** 3) - vram)
+            ps_vram = p.get("size_vram") or 0
+            w = ps_vram / ps_tot if (rv and ps_tot > 0) else 0.0
+            ram_part = max(0.0, ((p.get("size") or 0) - ps_vram)
+                           / (1024 ** 3))
             for g in hw.gpus:
-                g.used_gb = max(0.0, g.used_gb - vram * g.used_gb / used_tot)
+                rel = (rv.get(g.index, 0.0) * w if w
+                       else ps_vram / (1024 ** 3) * g.used_gb / used_tot)
+                g.used_gb = max(0.0, g.used_gb - rel)
             hw.ram_used_gb = max(0.0, hw.ram_used_gb - ram_part)
 
     def predicted_vram(self, plan: dict) -> dict[str, dict]:
@@ -442,6 +458,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         env = ollama_server_env(state.cfg.ollama_conf)
         return {**hw.to_dict(),
                 "ollama_env": env,
+                "runner_vram": runner_vram(),
                 "ollama_version": state.ollama.version(),
                 "ollama_up": state.ollama.up(),
                 "reserve": {"gpu_gb": state.cfg.gpu_reserve_gb,

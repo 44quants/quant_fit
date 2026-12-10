@@ -110,12 +110,21 @@ function confirmLoad(name) {
     ok: 'load', okClass: 'go', onOk: () => liveLoad(name),
   });
 }
+// measured VRAM of a resident model — nvidia-smi per-process runner bytes
+// split ∝ ps size_vram shares; null when unmeasured (non-NVIDIA, no runner)
+function psMeasuredVram(m) {
+  const tot = Object.values(S.hw.runner_vram || {}).reduce((a, x) => a + x, 0);
+  if (tot <= 0 || !(m.vram_gb > 0)) return null;
+  const psTot = (S.ps || []).reduce((a, x) => a + (x.vram_gb || 0), 0) || 1;
+  return tot * m.vram_gb / psTot;
+}
 // confirmation popup before a real unload — spells out the consequences
 function confirmUnload(m) {
   const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+  const vram = psMeasuredVram(m) ?? m.vram_gb;
   confirmDlg({
     title: `unload ${esc(m.name)}?`,
-    body: `frees ${fmtSize(m.vram_gb || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''} now,
+    body: `frees ${fmtSize(vram || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''} now,
       but any in-flight request is dropped and the next prompt cold-starts
       the runner — reload takes seconds to minutes depending on size.`,
     ok: 'unload', okClass: 'danger', onOk: () => liveUnload(m.name),
@@ -310,7 +319,7 @@ function modelCard(m, aliases = []) {
       ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
       ${busy ? `<span class="chip warn">${busy}…</span>`
         : ps ? `<span class="chip ok">live</span>`
-          + (ps.vram_gb ? ` <span class="chip mini">${fmtSize(ps.vram_gb)} vram</span>` : '')
+          + (ps.vram_gb ? ` <span class="chip mini">${fmtSize(psMeasuredVram(ps) ?? ps.vram_gb)} vram</span>` : '')
         : m.loaded ? '<span class="chip warn">resident</span>' : ''}
       ${nInLoad > 1 ? `<span class="chip acc">×${nInLoad}</span>` : ''}
     </div>`;
@@ -1085,12 +1094,19 @@ async function loadLivePlan() {
 }
 function liveSlots() {
   const res = S.ps || [];
+  // measured per-GPU runner bytes (nvidia-smi compute-apps) — ps size_vram
+  // under-reports multi-blob archs by GiBs; split runner bytes ∝ ps shares
+  const rvram = S.hw.runner_vram || {};
+  const psTot = res.reduce((a, m) => a + (m.vram_gb || 0), 0) || 1;
   const slots = S.hw.gpus.map((g, i) => {
     const used = g.used_gb || 0;
     const segs = [];
     let attr = 0;
+    const measured = rvram[g.index];
     for (const m of res) {
-      const share = Math.min((m.vram_gb || 0) * gpuWeight(i), used - attr);
+      const share = measured != null
+        ? Math.min(measured * (m.vram_gb || 0) / psTot, used - attr)
+        : Math.min((m.vram_gb || 0) * gpuWeight(i), used - attr);
       if (share > 0.01) { segs.push({ model: m.name, part: 'weights', gb: share }); attr += share; }
     }
     return { kind: 'gpu', index: g.index, name: g.name, capacity_gb: g.vram_gb,
@@ -1184,8 +1200,14 @@ function renderLive() {
     const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
     const partialGpu = /%\s*GPU/.test(m.processor || '') && !m.processor.startsWith('100');
     const cmGb = (S.liveCpuMap || {})[m.name] || 0;
+    // measured runner VRAM — ps size_vram under-reports multi-blob archs
+    const measVram = psMeasuredVram(m);
+    const vramDiff = measVram != null && Math.abs(measVram - m.vram_gb) > 0.15 * m.vram_gb;
     b.innerHTML = `<div class="lm-live-rows">`
-      + `<div class="llr"><span>vram</span><b>${fmtSize(m.vram_gb)}</b></div>`
+      + `<div class="llr"><span>vram</span><b>${fmtSize(measVram ?? m.vram_gb)}`
+      + (vramDiff
+        ? ` <i class="ctx-tag" data-tip="${esc(`measured runner VRAM (nvidia-smi per-process)\nollama ps reports ${fmtSize(m.vram_gb)} — it under-counts\nmulti-blob archs; the bar shows the real footprint`)}">(measured)</i>`
+        : '') + `</b></div>`
       + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
       + `<div class="llr"><span>processor</span><b${partialGpu ? ' data-tip="ps counts host-RAM bytes as \'CPU\' — for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute"' : ''}>${esc(m.processor || '—')}</b></div>`
       + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
@@ -1223,7 +1245,7 @@ function renderLive() {
   const rows = res.map(m =>
     `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(dispName(m.name))}</span>`
     + `<span class="sd-ctx">${m.context_length ? esc(fmtCtx(m.context_length)) : esc(m.processor || '')}</span>`
-    + `<span class="sd-place ok">${fmtSize(m.vram_gb)} vram</span></div>`).join('');
+    + `<span class="sd-place ok">${fmtSize(psMeasuredVram(m) ?? m.vram_gb)} vram</span></div>`).join('');
   foot.innerHTML = `
     <div class="verdict ok"><span class="v-dot live"></span><span>LIVE — real ollama state</span></div>
     <div class="sysd">${rows}

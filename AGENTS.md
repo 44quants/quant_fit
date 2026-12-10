@@ -76,9 +76,15 @@ ollama 0.40.21:
   get their own compute buffers (~0.2 GiB → `AUX_BUFFER_GIB`). Counted
   as the `aux` segment; NOT layer-split (rides the freest GPU).
 - **`/api/ps` lies on multi-blob archs**: gemma4 reports size_vram ≈
-  only the draft model (~0.3 GiB) while real use is ~3.2 GiB. verify
-  compares against the nvidia-smi delta and falls back to it when ps
-  under-reports >40% — the delta includes some desktop noise.
+  only the draft model (~0.3 GiB) while real use is ~3.2 GiB; qwen4-1m
+  reported 23.1 GiB while the runner held 41.1 GiB. Ground truth =
+  `nvidia-smi --query-compute-apps` per-process rows for llama-server:
+  `hw.runner_vram()` → `{gpu_index: GiB}` exposed as `runner_vram` in
+  /api/hw. Live view + palette + tiles + plan_for's resident
+  carve/release all split those bytes ∝ ps size_vram shares
+  (`psMeasuredVram` client-side) — "sys" = non-runner bytes only.
+  verify compares against the nvidia-smi delta and falls back to it
+  when ps under-reports >40% — the delta includes some desktop noise.
 - **split decision**: ollama predicts pessimistically — full weight
   bytes (CPU-mapped included) + KV at **f16** + compute; single GPU if
   that + 0.45 GiB ≤ free, else spread ∝ free VRAM, else CPU-offload the

@@ -74,6 +74,47 @@ def _run(argv: list[str], timeout: int = 10) -> str | None:
 
 # ---------------------------------------------------------------- GPUs
 
+# ollama runner process names — llama-server holds every model's VRAM;
+# matching these in nvidia-smi compute-apps gives the MEASURED model
+# footprint that /api/ps size_vram under-reports on multi-blob archs
+RUNNER_COMMS = ("ollama", "llama-server", "llama_server", "rocm", "runner")
+
+
+def runner_vram() -> dict[int, float]:
+    """Per-GPU GiB held by ollama runner processes (NVIDIA only) —
+    ground-truth model VRAM, unlike ps size_vram on multi-blob archs."""
+    if not shutil.which("nvidia-smi"):
+        return {}
+    umap = _run(["nvidia-smi", "--query-gpu=index,uuid",
+                 "--format=csv,noheader,nounits"]) or ""
+    idx = {}
+    for line in umap.strip().splitlines():
+        i, _, u = line.partition(",")
+        if u.strip():
+            try:
+                idx[u.strip()] = int(i.strip())
+            except ValueError:
+                pass
+    out = _run(["nvidia-smi",
+                "--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
+                "--format=csv,noheader,nounits"]) or ""
+    per: dict[int, float] = {}
+    for line in out.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            continue
+        proc = parts[2].rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+        if not any(c in proc for c in RUNNER_COMMS):
+            continue
+        gi = idx.get(parts[0])
+        if gi is not None:
+            try:
+                per[gi] = per.get(gi, 0) + float(parts[3]) / 1024
+            except ValueError:
+                pass
+    return per
+
+
 def _nvidia_gpus() -> list[Gpu]:
     if not shutil.which("nvidia-smi"):
         return []

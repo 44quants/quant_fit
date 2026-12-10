@@ -245,9 +245,11 @@ def plan(models: list[ModelReq], hw: Hardware,
             # segments; the bar shows measured usage, not a prediction
             used_now = [s.system_gb for s in gslots]
             tot = sum(used_now)
+            per_gpu = res.get("per_gpu") or {}
             placed = []
             for s, u in zip(gslots, used_now):
-                share = min(res["vram_gb"] * (u / tot if tot else 0.0),
+                share = min(per_gpu.get(s.index,
+                            res["vram_gb"] * (u / tot if tot else 0.0)),
                             max(0.0, s.system_gb - gpu_reserve_gb))
                 if share > 0.01:
                     s.system_gb -= share

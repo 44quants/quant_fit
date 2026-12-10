@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .hw import detect_gpus
+from .hw import RUNNER_COMMS as _RUNNER_COMMS, detect_gpus
 from .ollama import OllamaClient, canon_name
 from .sizing import ModelReq, total_gb, kv_cache_gb, device_compute_gb
 
@@ -25,10 +25,6 @@ def _gpu_used(ollama_url_note=None) -> dict[int, float]:
         return {g.index: g.used_gb for g in detect_gpus(None)}
     except Exception:
         return {}
-
-
-_RUNNER_COMMS = ("ollama", "llama-server", "llama_server",
-                 "rocm", "runner")
 
 
 def _ollama_rss_gb() -> float:
