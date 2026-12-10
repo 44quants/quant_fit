@@ -1145,12 +1145,12 @@ function renderLive() {
       + `<div class="llr"><span>vram</span><b>${fmtSize(m.vram_gb)}</b></div>`
       + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
       + `<div class="llr"><span>processor</span><b${partialGpu ? ' data-tip="ps counts host-RAM bytes as \'CPU\' — for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute"' : ''}>${esc(m.processor || '—')}</b></div>`
-      + `<div class="llr"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
       + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
       + (partialGpu && cmGb > 0.3
         ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
         : partialGpu && ram > 0.3
           ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
+      + `<div class="llr" data-tip="allocated num_ctx of this runner — set at load by: 1) explicit num_ctx (verify --ctx, /api/generate options) · 2) Modelfile num_ctx param · 3) OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ' (unset → ollama default 4096)'} · 4) clamped to the model's native context_length"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);
