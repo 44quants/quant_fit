@@ -61,6 +61,13 @@ class VerifyBody(BaseModel):
     pull_missing: bool = True
 
 
+class LoadBody(BaseModel):
+    ctx: int | None = None
+    num_gpu: int | None = None
+    num_parallel: int | None = None
+    keep_alive: str | None = None     # None → ollama KEEP_ALIVE env
+
+
 class LoadoutBody(BaseModel):
     spec: dict
 
@@ -399,6 +406,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "POST /api/verify": "{models:[...], keep_loaded} → real load test",
                 "GET /api/verify/status": "verify job state",
                 "GET|DELETE /api/verifications[/{id}]": "history",
+                "POST /api/models/{name}/load": "real load into ollama (blocks until ready)",
                 "POST /api/models/{name}/unload": "evict from VRAM",
                 "GET /api/ps": "resident models",
                 "GET|PUT|DELETE /api/loadouts[/{name}]": "saved plans",
@@ -555,6 +563,19 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def unload(name: str):
         state.ollama.unload(name)
         return {"ok": True}
+
+    @app.post("/api/models/{name:path}/load")
+    def load_model(name: str, body: LoadBody | None = None):
+        if not model_name_ok(name):
+            return JSONResponse({"error": "invalid name"}, 400)
+        b = body or LoadBody()
+        try:
+            state.ollama.load(name, num_ctx=b.ctx, num_gpu=b.num_gpu,
+                              num_parallel=b.num_parallel,
+                              keep_alive=b.keep_alive, timeout_s=600)
+            return {"ok": True}
+        except Exception as e:
+            return JSONResponse({"error": str(e)[:300]}, 502)
 
     @app.delete("/api/models/{name:path}")
     def delete_model(name: str):

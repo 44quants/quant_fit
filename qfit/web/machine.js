@@ -146,10 +146,10 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   txt(cpu, cpuW / 2, 62, 'CPU', 'mch-big', 'middle');
   const cpuName = (hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)| CPU/g, '').replace(/@.*/, '').trim();
   wrapText(cpu, cpuName, cpuW / 2, 80, cpuW - 30, 'mch-cap', 'middle');
-  txt(cpu, cpuW / 2, cpuH - 24, `${hw.cpu_cores || '?'}c · ${hw.cpu_threads || '?'}t`, 'mch-label', 'middle');
+  txt(cpu, cpuW / 2, cpuH - 27, `${hw.cpu_cores || '?'}c · ${hw.cpu_threads || '?'}t`, 'mch-label', 'middle');
   // live utilisation: % right-aligned on the cores line, thin bar under it
-  const lbX = 22, lbW = cpuW - 44, lbY = cpuH - 13, lbF = Math.min(1, (hw.cpu_pct || 0) / 100);
-  txt(cpu, lbX + lbW, cpuH - 24, `${(hw.cpu_pct || 0).toFixed(0)}%`, 'mch-cap', 'end')
+  const lbX = 22, lbW = cpuW - 44, lbY = cpuH - 19, lbF = Math.min(1, (hw.cpu_pct || 0) / 100);
+  txt(cpu, lbX + lbW, cpuH - 27, `${(hw.cpu_pct || 0).toFixed(0)}%`, 'mch-cap', 'end')
     .style.fill = lbF > .85 ? 'var(--red)' : lbF > .6 ? 'var(--yellow)' : 'var(--accent)';
   el('rect', { x: lbX, y: lbY, width: lbW, height: 4, rx: 2, class: 'bar-track' }, cpu);
   if (lbF > 0)
@@ -322,6 +322,28 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       el('circle', { cx: sx, cy: sy, r: 2.2, fill: '#2b3547' }, gg));
 
     const hasModels = g.segments.length > 0;
+    // SM utilisation gauge — top-left corner, mirrors the CPU bar
+    const hwg = (hw.gpus || []).find(x => x.index === g.index);
+    if (hwg && hwg.util_pct != null) {
+      const uF = Math.min(1, hwg.util_pct / 100);
+      const uC = uF > .85 ? 'var(--red)' : uF > .6 ? 'var(--yellow)' : 'var(--accent)';
+      const ug = el('g', {}, gg);
+      txt(ug, 20, 26, 'util', 'mch-cap');
+      txt(ug, 130, 26, `${hwg.util_pct.toFixed(0)}%`, 'mch-cap', 'end').style.fill = uC;
+      el('rect', { x: 20, y: 32, width: 110, height: 4, rx: 2, class: 'bar-track' }, ug);
+      if (uF > 0)
+        el('rect', { x: 20, y: 32, width: 110 * uF, height: 4, rx: 2, fill: uC }, ug);
+      const uhov = e => {
+        if (!opts.onSegHover) return;
+        if (e.type === 'mouseleave') { opts.onSegHover(null); return; }
+        opts.onSegHover(
+          `GPU${g.index} compute utilisation — ${hwg.util_pct.toFixed(0)}% (nvidia-smi, not VRAM)`, e);
+        if (e.type === 'mousemove' && opts.onSegHoverMove) opts.onSegHoverMove(e);
+      };
+      ug.addEventListener('mouseenter', uhov);
+      ug.addEventListener('mousemove', uhov);
+      ug.addEventListener('mouseleave', uhov);
+    }
     // two fans
     const fanY = gpuH / 2 + 12;
     [gpuW * 0.13, gpuW * 0.36].forEach(fx => {
@@ -367,7 +389,8 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         const cw = Math.max(42, chipW(short) * shrink);
         if (cx + cw > maxX) break;
         const chars = Math.max(3, Math.floor((cw - 30) / 6.4));
-        const cg = el('g', { class: 'mchip', 'data-model': mn, 'data-tip': mn }, gg);
+        const cg = el('g', { class: 'mchip' + (hl ? (mn === hl ? ' hl' : ' dimmed') : ''),
+                     'data-model': mn, 'data-tip': mn }, gg);
         el('rect', { x: cx, y: cy, width: cw, height: 20, rx: 5,
                      fill: mix(colors[mn] || '#888', '#000000', 0.55),
                      stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);

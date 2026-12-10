@@ -31,6 +31,7 @@ class Gpu:
     vram_gb: float
     used_gb: float = 0.0          # already occupied (desktop, other models…)
     vendor: str = "nvidia"        # nvidia | amd | intel | other
+    util_pct: float | None = None # SM utilisation 0-100 (None when unknown)
     bus_id: str = ""
     virtual: bool = False         # config.toml extra_gpus entry — not measurable
 
@@ -77,7 +78,7 @@ def _nvidia_gpus() -> list[Gpu]:
     if not shutil.which("nvidia-smi"):
         return []
     out = _run(["nvidia-smi",
-                "--query-gpu=index,name,memory.total,memory.used,pci.bus_id",
+                "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,pci.bus_id",
                 "--format=csv,noheader,nounits"])
     gpus = []
     for line in (out or "").strip().splitlines():
@@ -85,12 +86,14 @@ def _nvidia_gpus() -> list[Gpu]:
         if len(parts) < 4:
             continue
         try:
+            util = float(parts[4]) if len(parts) > 4 and parts[4] not in ("N/A", "") else None
             gpus.append(Gpu(
                 index=int(parts[0]), name=parts[1],
                 vram_gb=round(float(parts[2]) / 1024, 1),
                 used_gb=round(float(parts[3]) / 1024, 2),
                 vendor="nvidia",
-                bus_id=parts[4] if len(parts) > 4 else ""))
+                util_pct=util,
+                bus_id=parts[5] if len(parts) > 5 else ""))
         except ValueError:
             continue
     return gpus
@@ -101,7 +104,8 @@ def _amd_gpus() -> list[Gpu]:
         return []
     # rocm-smi --json gives per-card vram + use; shapes differ across versions,
     # so walk whatever dict we get and grab the fields we recognise.
-    out = _run(["rocm-smi", "--showmeminfo", "vram", "--showproductname", "--json"], 15)
+    out = _run(["rocm-smi", "--showmeminfo", "vram", "--showproductname",
+                "--showuse", "--json"], 15)
     gpus = []
     try:
         data = json.loads(out or "{}")
@@ -113,6 +117,7 @@ def _amd_gpus() -> list[Gpu]:
         idx = int(re.sub(r"\D", "", key) or len(gpus))
         name = ""
         total = used = 0.0
+        util: float | None = None
         for k, v in card.items():
             kl = k.lower()
             if "product" in kl or "card series" in kl or "card model" in kl:
@@ -121,10 +126,15 @@ def _amd_gpus() -> list[Gpu]:
                 total = float(v) / 1024**3
             elif "used memory" in kl and "vram" in kl:
                 used = float(v) / 1024**3
+            elif "gpu use" in kl or "use (%)" in kl:
+                try:
+                    util = float(str(v).replace("%", ""))
+                except ValueError:
+                    pass
         if name or total:
             gpus.append(Gpu(index=idx, name=name or f"AMD GPU {idx}",
                             vram_gb=round(total, 1), used_gb=round(used, 2),
-                            vendor="amd"))
+                            vendor="amd", util_pct=util))
     return gpus
 
 

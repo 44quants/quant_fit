@@ -93,8 +93,9 @@ class OllamaClient:
 
     def load(self, model: str, num_ctx: int | None = None,
              num_gpu: int | None = None, num_parallel: int | None = None,
-             keep_alive: str = "10m", timeout_s: float | None = None) -> dict:
-        """Trigger a real load: 1-token generate waits for weights+KV alloc."""
+             keep_alive: str | None = None, timeout_s: float | None = None) -> dict:
+        """Trigger a real load: 1-token generate waits for weights+KV alloc.
+        keep_alive=None → ollama's own default (KEEP_ALIVE env)."""
         opts: dict[str, Any] = {"num_predict": 1}
         if num_ctx:
             opts["num_ctx"] = num_ctx
@@ -103,7 +104,9 @@ class OllamaClient:
         if num_parallel:
             opts["num_parallel"] = num_parallel
         body = {"model": model, "prompt": "hi", "stream": False,
-                "keep_alive": keep_alive, "options": opts}
+                "options": opts}
+        if keep_alive is not None:
+            body["keep_alive"] = keep_alive
         r = self._client.post("/api/generate", json=body,
                               timeout=timeout_s or self.timeout_s)
         if r.status_code != 200:

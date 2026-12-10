@@ -142,7 +142,7 @@ def inspect(d):
     assert add_model(d, "llama3.1:8b")
     n = d.find_elements(By.CSS_SELECTOR, ".mch-node")
     assert n, "no machine nodes"
-    n[0].click()
+    n[min(4, len(n) - 1)].click()   # cpu, dimms, disk, ram, gpu0 …
     time.sleep(0.7)
 
 @scenario

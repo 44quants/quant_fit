@@ -10,6 +10,7 @@ const S = window.QFIT = {
   loadout: [],            // [{iid, name, ctx, kv_type, offload, parallel}]
   iid: 0,                 // loadout instance counter
   live: false, liveTimer: 0,   // LIVE mode: board shows real ollama state
+  liveCpuMap: {}, busy: {},    // name → 'loading'|'unloading' (real ops)
   plan: null, pulls: {},
   colors: {},             // model -> hex
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
@@ -43,6 +44,61 @@ async function api(path, opts = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+const canon = n => (n || '').includes(':') ? n : n + ':latest';
+const psEntry = n => (S.ps || []).find(p => canon(p.name) === canon(n));
+const isResident = n => !!psEntry(n);
+// real load/unload — live mode only (blocks on the server until ready)
+async function liveLoad(name, ctx) {
+  if (S.busy[name]) return;
+  S.busy[name] = 'loading'; renderPalette();
+  try {
+    await api(`/api/models/${encodeURIComponent(name)}/load`,
+      { method: 'POST', body: ctx ? { ctx } : {}, timeout: 620000 });
+    await loadModels(); await loadLivePlan().catch(() => {});
+  } catch (e) {
+    toast(`⚠ load ${dispName(name)} failed — ${e.message}`, true);
+  }
+  delete S.busy[name];
+  renderPalette(); renderMachine(); renderLoadout();
+}
+async function liveUnload(name) {
+  if (S.busy[name]) return;
+  S.busy[name] = 'unloading'; renderPalette(); renderLoadout();
+  try {
+    await api(`/api/models/${encodeURIComponent(name)}/unload`, { method: 'POST' });
+    await loadModels(); await loadLivePlan().catch(() => {});
+  } catch (e) {
+    toast(`⚠ unload ${dispName(name)} failed — ${e.message}`, true);
+  }
+  delete S.busy[name];
+  renderPalette(); renderMachine(); renderLoadout();
+}
+// confirmation popup before a real unload — spells out the consequences
+function confirmUnload(m) {
+  const ov = H('div', 'ovl');
+  const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+  ov.innerHTML = `<div class="dlg">
+    <div class="dlg-t">unload ${esc(m.name)}?</div>
+    <div class="dlg-b">
+      frees ${fmtSize(m.vram_gb || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''} now,
+      but any in-flight request is dropped and the next prompt cold-starts
+      the runner — reload takes seconds to minutes depending on size.
+    </div>
+    <div class="dlg-a">
+      <button class="danger">unload</button>
+      <button>cancel</button>
+    </div></div>`;
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  const [ok, no] = ov.querySelectorAll('button');
+  ok.addEventListener('click', () => { close(); liveUnload(m.name); });
+  no.addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(ov);
+  ok.focus();
 }
 
 function colorFor(name) {
@@ -141,26 +197,42 @@ async function replan() {
 // ------------------------------------------------------------------ palette
 function modelCard(m, aliases = []) {
   const nInLoad = S.loadout.filter(l => l.name === m.name).length;
-  const inLoad = nInLoad > 0;
-  const c = H('div', 'mcard' + (inLoad ? ' in-load' : ''));
+  const inLoad = !S.live && nInLoad > 0;
+  const ps = S.live ? psEntry(m.name) : null;
+  const busy = S.busy[m.name];
+  const c = H('div', 'mcard' + (inLoad ? ' in-load' : '')
+    + (ps ? ' live' : '') + (busy ? ' busy' : ''));
   c.innerHTML = `
     <div class="mname">${esc(m.name)}</div>
     <div class="mmeta">
       <span class="chip acc">${fmtSizeDec(m.size_gb)}</span>
       ${m.quant ? `<span class="chip">${m.quant}</span>` : ''}
       ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
-      ${m.loaded ? '<span class="chip warn">resident</span>' : ''}
+      ${busy ? `<span class="chip warn">${busy}…</span>`
+        : ps ? `<span class="chip ok">live</span>`
+          + (ps.vram_gb ? ` <span class="chip mini">${fmtSize(ps.vram_gb)} vram</span>` : '')
+        : m.loaded ? '<span class="chip warn">resident</span>' : ''}
       ${nInLoad > 1 ? `<span class="chip acc">×${nInLoad}</span>` : ''}
     </div>`;
   const bits = [m.name, fmtSizeDec(m.size_gb)];
   if (m.quant) bits.push(m.quant);
   if (m.param_size) bits.push(m.param_size);
   if (aliases.length) bits.push('same weights as ' + aliases.join(', '));
-  if (m.loaded) bits.push('resident in ollama');
-  if (nInLoad) bits.push(`${nInLoad} instance${nInLoad > 1 ? 's' : ''} in loadout — click adds another`);
-  c.setAttribute('data-tip', bits.join(' · ') + ' — click or drag onto the machine');
+  if (S.live) {
+    c.setAttribute('data-tip', ps
+      ? `${m.name} is resident (${fmtSize(ps.vram_gb || 0)} vram) — unload via × on the live panel`
+      : `${m.name} — click or drag onto the machine to load into ollama`);
+  } else {
+    if (m.loaded) bits.push('resident in ollama');
+    if (nInLoad) bits.push(`${nInLoad} instance${nInLoad > 1 ? 's' : ''} in loadout — click adds another`);
+    c.setAttribute('data-tip', bits.join(' · ') + ' — click or drag onto the machine');
+  }
   attachDrag(c, { name: m.name, size_gb: m.size_gb, size_gib: m.size_gib });
-  c.addEventListener('click', () => { if (!c._dragged) addToLoadout({ name: m.name, size_gb: m.size_gb, size_gib: m.size_gib }); });
+  c.addEventListener('click', () => {
+    if (c._dragged || S.busy[m.name]) return;
+    if (!S.live) { addToLoadout({ name: m.name, size_gb: m.size_gb, size_gib: m.size_gib }); return; }
+    if (!ps) liveLoad(m.name);   // resident cards: unload lives on the right panel
+  });
   return c;
 }
 
@@ -226,28 +298,10 @@ function renderPalette() {
   const refocus = oldInp && document.activeElement === oldInp
     ? oldInp.selectionStart : null;
   body.innerHTML = '';
-  if (S.live) {
-    body.appendChild(H('div', 'pal-hint',
-      'live — resident models only · read-only'));
-    const res = [...(S.ps || [])].sort((a, b) => a.name.localeCompare(b.name));
-    if (!res.length) body.appendChild(H('div', 'pal-hint', 'ollama has no models loaded'));
-    for (const m of res) {
-      const c = H('div', 'mcard live');
-      c.innerHTML = `
-        <div class="mname">${esc(m.name)}</div>
-        <div class="mmeta">
-          <span class="chip ok">live</span>
-          <span class="chip acc">${fmtSize(m.vram_gb || 0)} vram</span>
-          ${m.processor ? `<span class="chip"${/%\s*GPU/.test(m.processor) && !m.processor.startsWith('100') ? ' data-tip="\'CPU\' share = host-RAM bytes — usually cpu-mapped tables, not offloaded compute"' : ''}>${esc(m.processor)}</span>` : ''}
-          ${m.context_length ? `<span class="chip mini">ctx ${m.context_length.toLocaleString()}</span>` : ''}
-        </div>`;
-      c.setAttribute('data-tip', `${m.name} is resident in ollama — live view is read-only`);
-      body.appendChild(c);
-    }
-    return;
-  }
   if (S.tab === 'installed') {
-    body.appendChild(H('div', 'pal-hint', 'drag a model onto the machine — or click to add'));
+    body.appendChild(H('div', 'pal-hint', S.live
+      ? 'live — click/drag to load · unload via × on the right panel'
+      : 'drag a model onto the machine — or click to add'));
     const pullAny = Object.entries(S.pulls).filter(([k, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pullAny.length) {
       const pb = H('div', 'pull-prog');
@@ -395,7 +449,12 @@ function attachDrag(el, spec) {
         ?.closest('.machine, .loadout');
       $('.machine')?.classList.remove('drop-hot');
       drag?.ghost?.remove();
-      if (drag?.started && over) addToLoadout(drag.spec);
+      if (drag?.started && over) {
+        if (S.live) {
+          if (!isResident(drag.spec.name) && !S.busy[drag.spec.name])
+            liveLoad(drag.spec.name);
+        } else addToLoadout(drag.spec);
+      }
       el._dragged = !!drag?.started;
       setTimeout(() => el._dragged = false, 50);
       drag = null;
@@ -614,8 +673,8 @@ function loadoutCard(l, planned) {
     <span class="lm-total"${planned && planned.count > 1 ? ` data-tip="shared load: ${planned.count} identical instances — one ollama runner, slots summed, weights counted once"` : ''}>${total != null ? fmtSize(total) : '…'}</span>
     <span class="lm-chev">▶</span>
     <span class="lm-x" data-tip="remove">×</span>`;
-  head.addEventListener('mouseenter', () => highlightModel(l.name));
-  head.addEventListener('mouseleave', () => highlightModel(null));
+  d.addEventListener('mouseenter', () => highlightModel(l.name));
+  d.addEventListener('mouseleave', () => highlightModel(null));
   head.querySelector('.lm-x').addEventListener('click', ev => {
     ev.stopPropagation(); removeFromLoadout(l);
   });
@@ -1011,13 +1070,14 @@ function renderLive() {
     head.innerHTML = `
       <span class="lm-dot" style="background:${color};color:${color}"></span>
       <span class="lm-name" data-tip="${esc(m.name)}">${esc(m.name)}</span>
-      <span class="chip ok">live</span>
+      ${S.busy[m.name] ? `<span class="chip warn">${S.busy[m.name]}…</span>` : '<span class="chip ok">live</span>'}
       <span class="lm-total">${fmtSize(m.size_gb)}</span>
-      <span class="lm-x" data-tip="leave live without this model">×</span>`;
-    head.addEventListener('mouseenter', () => highlightModel(m.name));
-    head.addEventListener('mouseleave', () => highlightModel(null));
+      <span class="lm-x" data-tip="unload from ollama">×</span>`;
+    d.addEventListener('mouseenter', () => highlightModel(m.name));
+    d.addEventListener('mouseleave', () => highlightModel(null));
     head.querySelector('.lm-x').addEventListener('click', ev => {
-      ev.stopPropagation(); exitLive(liveSpecs(x => x.name === m.name));
+      ev.stopPropagation();
+      confirmUnload(m);
     });
     d.appendChild(head);
     const b = H('div', 'lm-body');
@@ -1210,6 +1270,9 @@ const abar = (f, w = 20) => {
 };
 const npRow = (k, v, cls = '') =>
   `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
+// metered row: bar hugs the label (fixed column) so bars across rows line up
+const npMeter = (k, frac, text, cls = '') =>
+  `<div class="np-row"><span class="k">${k}</span><span class="nb">${abar(frac)}</span><i></i><b class="${cls}">${text}</b></div>`;
 const npSeg = (name, part, gb, cap, cont = false) => {
   const label = cont ? '' : (name ? dispName(name) : part);
   const pt = cont
@@ -1247,7 +1310,10 @@ function nodePopContent(sel) {
     const cap = s ? s.capacity_gb : hwg.vram_gb || 0;
     out.title = `GPU ${i} · ${esc(hwg.name || 'gpu')}`;
     out.body = npRow('bus', esc(hwg.bus_id || '—'), 'dim')
-      + npRow('vram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtSize(used)} / ${fmtSize(cap)}`)
+      + npMeter('vram', used / Math.max(1, cap), `${fmtSize(used)} / ${fmtSize(cap)}`)
+      + (hwg.util_pct != null
+          ? npMeter('util', hwg.util_pct / 100, `${hwg.util_pct.toFixed(0)}% <span class="dim">SM compute</span>`)
+          : '')
       + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtSize(hwg.used_gb)} used · ${fmtSize(hwg.free_gb)} free`, 'dim');
     const segs = (s?.segments || []);
     if (segs.length) {
@@ -1260,17 +1326,12 @@ function nodePopContent(sel) {
         + res.map(m => npRow(esc(dispName(m.name)),
             `≈${fmtSize((m.vram_gb || 0) * gpuWeight(i))} <span class="dim">· ${fmtSize(m.vram_gb || 0)} vram total</span>`)).join('');
     }
-    out.body += `<div class="np-sec">▸ ollama runtime</div>`
-      + npRow('kv cache', esc(env.OLLAMA_KV_CACHE_TYPE || 'f16'))
-      + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off')
-      + npRow('ctx cap', env.OLLAMA_CONTEXT_LENGTH
-          ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'native');
   } else if (sel.kind === 'ram') {
     const s = slot('ram');
     const cap = s ? s.capacity_gb : hw.ram_total_gb;
     const used = s ? s.used_gb + s.system_gb : hw.ram_used_gb;
     out.title = 'SYSTEM RAM';
-    out.body = npRow('ram', `<span class="nb">${abar(used / Math.max(1, cap))}</span> ${fmtSize(used)} / ${fmtSize(cap)}`)
+    out.body = npMeter('ram', used / Math.max(1, cap), `${fmtSize(used)} / ${fmtSize(cap)}`)
       + npRow('live', `<span class="dim">proc →</span> ${fmtSize(hw.ram_used_gb)} used`, 'dim')
       + npRow('reserve', fmtSize(hw.reserve?.ram_gb || 0), 'dim');
     const segs = s?.segments || [];
@@ -1287,7 +1348,7 @@ function nodePopContent(sel) {
     out.title = `CPU · ${esc((hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)/g, ''))}`;
     const cp = hw.cpu_pct || 0;
     out.body = npRow('silicon', `${hw.cpu_cores || '?'} cores · ${hw.cpu_threads || '?'} threads`)
-      + npRow('load', `<span class="nb">${abar(cp / 100)}</span> ${cp.toFixed(0)}%`,
+      + npMeter('load', cp / 100, `${cp.toFixed(0)}%`,
           cp > 85 ? 'bad' : cp > 60 ? 'warn' : 'ok')
       + npRow('loadavg', `${(hw.load1 ?? 0).toFixed(2)} · ${(hw.load5 ?? 0).toFixed(2)} · ${(hw.load15 ?? 0).toFixed(2)}`, 'dim')
       + npRow('kernel', esc(hw.os_name || ''), 'dim')
@@ -1302,14 +1363,10 @@ function nodePopContent(sel) {
       out.body += `<div class="np-sec">▸ cpu-mapped tensors</div>`;
       out.body += npSegs(ramSegs, hw.ram_total_gb);
     }
-    out.body += `<div class="np-sec">▸ ollama runtime</div>`
-      + npRow('num_parallel', env.OLLAMA_NUM_PARALLEL || '1')
-      + npRow('max queue', env.OLLAMA_MAX_QUEUE || '—')
-      + npRow('keep_alive', esc(env.OLLAMA_KEEP_ALIVE || '—'));
   } else if (sel.kind === 'disk') {
     const tot = hw.disk_total_gb || 0, free = hw.disk_free_gb || 0, used = tot - free;
     out.title = `MODEL STORE · ${esc(hw.ollama_models_dir || '~/.ollama')}`;
-    out.body = npRow('disk', `<span class="nb">${abar(used / Math.max(1, tot))}</span> ${fmtSize(used)} / ${fmtSize(tot)}`)
+    out.body = npMeter('disk', used / Math.max(1, tot), `${fmtSize(used)} / ${fmtSize(tot)}`)
       + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok');
     const inst = S.models || [];
     if (inst.length)
@@ -1319,22 +1376,30 @@ function nodePopContent(sel) {
     if (pulling.length)
       out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
         npRow(esc(dispName(n)), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn')).join('');
-    const envLbl = {
-      OLLAMA_HOST: 'host', OLLAMA_MODELS: 'models dir',
-      OLLAMA_KEEP_ALIVE: 'keep_alive', OLLAMA_LOAD_TIMEOUT: 'load timeout',
-      OLLAMA_NUM_PARALLEL: 'num_parallel', OLLAMA_MAX_LOADED_MODELS: 'max loaded',
-      OLLAMA_MAX_QUEUE: 'max queue', OLLAMA_CONTEXT_LENGTH: 'ctx cap',
-      OLLAMA_KV_CACHE_TYPE: 'kv cache', OLLAMA_FLASH_ATTENTION: 'flash attn',
-      OLLAMA_GPU_OVERHEAD: 'gpu overhead', OLLAMA_SCHED_SPREAD: 'sched spread',
-      OLLAMA_DEBUG: 'debug', OLLAMA_NOHISTORY: 'nohistory', OLLAMA_NOPRUNE: 'noprune' };
-    const envRows = Object.entries(env)
+    // THE one place ollama runtime config lives — curated values with
+    // defaults filled in, plus any configured vars not curated
+    const rt = [
+      ['host', env.OLLAMA_HOST || '127.0.0.1:11434'],
+      ['kv cache', env.OLLAMA_KV_CACHE_TYPE || 'f16'],
+      ['flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off'],
+      ['ctx cap', env.OLLAMA_CONTEXT_LENGTH
+        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'native'],
+      ['num_parallel', env.OLLAMA_NUM_PARALLEL || '1'],
+      ['max loaded', env.OLLAMA_MAX_LOADED_MODELS || 'auto'],
+      ['max queue', env.OLLAMA_MAX_QUEUE || '—'],
+      ['keep_alive', env.OLLAMA_KEEP_ALIVE || '5m'],
+      ['sched spread', env.OLLAMA_SCHED_SPREAD === 'true' ? 'on' : 'off'],
+    ];
+    out.body += `<div class="np-sec">▸ ollama runtime — v${esc(hw.ollama_version || '?')}${hw.ollama_up ? '' : ' · DOWN'}</div>`
+      + rt.map(([k, v]) => npRow(k, esc(v), 'dim')).join('');
+    const curated = new Set(['OLLAMA_HOST', 'OLLAMA_MODELS', 'OLLAMA_KV_CACHE_TYPE',
+      'OLLAMA_FLASH_ATTENTION', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_NUM_PARALLEL',
+      'OLLAMA_MAX_LOADED_MODELS', 'OLLAMA_MAX_QUEUE', 'OLLAMA_KEEP_ALIVE',
+      'OLLAMA_SCHED_SPREAD']);
+    out.body += Object.entries(env).filter(([k]) => !curated.has(k))
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => npRow(envLbl[k] || k.replace(/^OLLAMA_/, '').toLowerCase(),
-        esc(k === 'OLLAMA_CONTEXT_LENGTH' ? Number(v).toLocaleString() + ' tok' : v), 'dim'))
+      .map(([k, v]) => npRow(k.replace(/^OLLAMA_/, '').toLowerCase(), esc(v), 'dim'))
       .join('');
-    if (envRows)
-      out.body += `<div class="np-sec">▸ ollama server — v${esc(hw.ollama_version || '?')}${hw.ollama_up ? '' : ' · DOWN'}</div>`
-        + envRows;
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
