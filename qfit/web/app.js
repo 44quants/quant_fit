@@ -113,6 +113,7 @@ function confirmLoad(name) {
 // measured VRAM of a resident model — nvidia-smi per-process runner bytes
 // split ∝ ps size_vram shares; null when unmeasured (non-NVIDIA, no runner)
 function psMeasuredVram(m) {
+  if (m.vram_meas_gb != null) return m.vram_meas_gb;
   const tot = Object.values(S.hw.runner_vram || {}).reduce((a, x) => a + x, 0);
   if (tot <= 0 || !(m.vram_gb > 0)) return null;
   const psTot = (S.ps || []).reduce((a, x) => a + (x.vram_gb || 0), 0) || 1;
@@ -1104,9 +1105,11 @@ function liveSlots() {
     let attr = 0;
     const measured = rvram[g.index];
     for (const m of res) {
-      const share = measured != null
-        ? Math.min(measured * (m.vram_gb || 0) / psTot, used - attr)
-        : Math.min((m.vram_gb || 0) * gpuWeight(i), used - attr);
+      const share = m.vram_per_gpu
+        ? (m.vram_per_gpu[g.index] || 0)
+        : measured != null
+          ? Math.min(measured * (m.vram_gb || 0) / psTot, used - attr)
+          : Math.min((m.vram_gb || 0) * gpuWeight(i), used - attr);
       if (share > 0.01) { segs.push({ model: m.name, part: 'weights', gb: share }); attr += share; }
     }
     return { kind: 'gpu', index: g.index, name: g.name, capacity_gb: g.vram_gb,
@@ -1483,11 +1486,15 @@ function nodePopContent(sel) {
       out.body += npSegs(segs, cap);
     }
     const res = (S.ps || []);
-    if (res.length) {
-      out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>`
-        + res.map(m => npRow(esc(dispName(m.name)),
-            `≈${fmtSize((m.vram_gb || 0) * gpuWeight(i))} <span class="dim">· ${fmtSize(m.vram_gb || 0)} vram total</span>`)).join('');
-    }
+    const resRows = res.map(m => {
+      const share = m.vram_per_gpu ? (m.vram_per_gpu[i] || 0)
+                                   : (m.vram_gb || 0) * gpuWeight(i);
+      const tot = psMeasuredVram(m) ?? m.vram_gb;
+      return share < 0.01 ? '' : npRow(esc(dispName(m.name)),
+        `≈${fmtSize(share)} <span class="dim">· ${fmtSize(tot || 0)} vram total</span>`);
+    }).join('');
+    if (resRows)
+      out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>` + resRows;
   } else if (sel.kind === 'ram') {
     const s = slot('ram');
     const cap = s ? s.capacity_gb : hw.ram_total_gb;

@@ -79,10 +79,15 @@ ollama 0.40.21:
   only the draft model (~0.3 GiB) while real use is ~3.2 GiB; qwen4-1m
   reported 23.1 GiB while the runner held 41.1 GiB. Ground truth =
   `nvidia-smi --query-compute-apps` per-process rows for llama-server:
-  `hw.runner_vram()` → `{gpu_index: GiB}` exposed as `runner_vram` in
-  /api/hw. Live view + palette + tiles + plan_for's resident
-  carve/release all split those bytes ∝ ps size_vram shares
-  (`psMeasuredVram` client-side) — "sys" = non-runner bytes only.
+  `hw.runner_procs()` → `[{index, pid, gib, blob}]` where blob = the
+  runner's `--model` cmdline arg; `runner_vram()` aggregates per GPU
+  (→ `runner_vram` in /api/hw). `State._runner_by_model(ps)` maps
+  blob→manifest model layer digest → `canon_name → {gpu: GiB}` —
+  EXACT per-model-per-GPU attribution (unmapped rows spread ∝ ps
+  shares over not-yet-mapped models, teardown → 'sys'). /api/models ps
+  rows carry `vram_meas_gb` + `vram_per_gpu`; live bars/tiles/palette/
+  unload dlg/GPU popup + plan_for's resident carve & release all use
+  them (`psMeasuredVram` client-side). "sys" = non-runner bytes only.
   verify compares against the nvidia-smi delta and falls back to it
   when ps under-reports >40% — the delta includes some desktop noise.
 - **split decision**: ollama predicts pessimistically — full weight

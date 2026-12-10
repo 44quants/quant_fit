@@ -80,11 +80,25 @@ def _run(argv: list[str], timeout: int = 10) -> str | None:
 RUNNER_COMMS = ("ollama", "llama-server", "llama_server", "rocm", "runner")
 
 
-def runner_vram() -> dict[int, float]:
-    """Per-GPU GiB held by ollama runner processes (NVIDIA only) —
-    ground-truth model VRAM, unlike ps size_vram on multi-blob archs."""
+def _runner_model_arg(pid: int) -> str:
+    """--model blob path from a runner's cmdline (pid→model mapping)."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().split(b"\0")
+        for i, a in enumerate(args[:-1]):
+            if a == b"--model":
+                return args[i + 1].decode("utf-8", "replace")
+    except OSError:
+        pass
+    return ""
+
+
+def runner_procs() -> list[dict]:
+    """Per (pid, gpu) rows of VRAM held by ollama runner processes —
+    ground truth /api/ps size_vram lacks on multi-blob archs.
+    'blob' is the --model arg basename (sha256-…) for manifest mapping."""
     if not shutil.which("nvidia-smi"):
-        return {}
+        return []
     umap = _run(["nvidia-smi", "--query-gpu=index,uuid",
                  "--format=csv,noheader,nounits"]) or ""
     idx = {}
@@ -98,7 +112,7 @@ def runner_vram() -> dict[int, float]:
     out = _run(["nvidia-smi",
                 "--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
                 "--format=csv,noheader,nounits"]) or ""
-    per: dict[int, float] = {}
+    rows: list[dict] = []
     for line in out.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 4:
@@ -107,11 +121,27 @@ def runner_vram() -> dict[int, float]:
         if not any(c in proc for c in RUNNER_COMMS):
             continue
         gi = idx.get(parts[0])
-        if gi is not None:
-            try:
-                per[gi] = per.get(gi, 0) + float(parts[3]) / 1024
-            except ValueError:
-                pass
+        if gi is None:
+            continue
+        try:
+            mib = float(parts[3])
+        except ValueError:
+            continue
+        try:
+            pid = int(parts[1])
+        except ValueError:
+            continue
+        blob = _runner_model_arg(pid).rsplit("/", 1)[-1]
+        rows.append({"index": gi, "pid": pid, "gib": mib / 1024,
+                     "blob": blob})
+    return rows
+
+
+def runner_vram() -> dict[int, float]:
+    """Per-GPU GiB held by ollama runner processes (NVIDIA only)."""
+    per: dict[int, float] = {}
+    for r in runner_procs():
+        per[r["index"]] = per.get(r["index"], 0) + r["gib"]
     return per
 
 

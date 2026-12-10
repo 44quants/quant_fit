@@ -27,7 +27,9 @@ from pydantic import BaseModel
 from . import __version__, registry, sizing
 from .config import Config, ensure_token
 from .db import DB
-from .hw import Gpu, Hardware, detect, ollama_server_env, runner_vram
+from .hw import (Gpu, Hardware, detect, ollama_server_env, runner_vram,
+                 runner_procs)
+from . import gguf
 from .ollama import (OllamaClient, model_name_ok, registry_name, base_tag,
                      canon_name)
 from . import resolve, verify as verify_mod
@@ -207,6 +209,53 @@ class State:
                            ram_reserve_gb=self.cfg.ram_reserve_gb,
                            ctx_cap=ctx_cap, resident=resident)
 
+    def _runner_by_model(self, ps: list[dict]) -> dict[str, dict[int, float]]:
+        """canon_name → {gpu_idx: measured GiB}. Runner cmdline --model
+        blobs map exactly to manifests; unmapped rows fall back to a
+        ∝ size_vram split (foreign/unreadable manifests)."""
+        rows = runner_procs()
+        if not rows:
+            return {}
+        models_dir = self.hw().ollama_models_dir
+        blob2name: dict[str, str] = {}
+        for p in ps:
+            name = p.get("name") or ""
+            base, _, tag = name.partition(":")
+            layers = gguf.local_manifest_layers(base, tag or "latest",
+                                                models_dir)
+            pick = ([l for l in layers
+                     if "model" in l.get("mediaType", "")] or layers)
+            if pick:
+                dig = max(pick, key=lambda l: l.get("size", 0)) \
+                    .get("digest", "")
+                if dig:
+                    blob2name[dig.replace(":", "-")] = canon_name(name)
+        ps_tot = sum((p.get("size_vram") or 0) for p in ps) or 1
+        shares = {canon_name(p.get("name") or ""):
+                  (p.get("size_vram") or 0) / ps_tot for p in ps}
+        out: dict[str, dict[int, float]] = {n: {} for n in shares}
+        mapped: set[str] = set()
+        pending: list[dict] = []
+        for r in rows:
+            n = blob2name.get(r["blob"])
+            if n in shares:
+                out[n][r["index"]] = out[n].get(r["index"], 0) + r["gib"]
+                mapped.add(n)
+            elif n is None:
+                pending.append(r)
+            # blob maps to a model not in ps — teardown / foreign → sys
+        # unmapped rows (manifest unreadable, mid-load) → spread over the
+        # models not already exactly mapped; none left → stay 'sys'
+        rest = {n: w for n, w in shares.items() if n not in mapped}
+        rest_tot = sum(rest.values())
+        if rest_tot > 0:
+            rest = {n: w / rest_tot for n, w in rest.items()}
+        for r in pending:
+            for tn, w in rest.items():
+                out[tn][r["index"]] = out[tn].get(r["index"], 0) \
+                    + r["gib"] * w
+        return out
+
     def _resident(self, reqs: list[sizing.ModelReq]) -> dict[str, dict]:
         """reqs whose spec exactly matches a running ollama instance →
         their real occupancy. A resident runner isn't re-placed by the
@@ -216,9 +265,7 @@ class State:
         except Exception:
             return {}
         by_name = {canon_name(p.get("name") or ""): p for p in ps}
-        rv = runner_vram()
-        rv_tot = sum(rv.values())
-        ps_tot = sum((p.get("size_vram") or 0) for p in ps)
+        by_model = self._runner_by_model(ps)
         out = {}
         for r in reqs:
             p = by_name.get(canon_name(r.name))
@@ -230,10 +277,10 @@ class State:
                 # under-reports multi-blob archs by GiBs
                 res = {"ram_gb": max(0.0, ((p.get("size") or 0)
                                            - ps_vram) / 1024 ** 3)}
-                if rv_tot > 0 and ps_tot > 0:
-                    w = ps_vram / ps_tot
-                    res["vram_gb"] = rv_tot * w
-                    res["per_gpu"] = {i: gb * w for i, gb in rv.items()}
+                per = by_model.get(canon_name(r.name))
+                if per:
+                    res["vram_gb"] = sum(per.values())
+                    res["per_gpu"] = per
                 else:
                     res["vram_gb"] = ps_vram / 1024 ** 3
                 out[r.name] = res
@@ -250,20 +297,20 @@ class State:
         except Exception:
             return
         want = {canon_name(n) for n in names}
-        rv = runner_vram()
-        ps_tot = sum((p.get("size_vram") or 0) for p in ps)
+        by_model = self._runner_by_model(ps)
         used_tot = sum(g.used_gb for g in hw.gpus)
         if used_tot <= 0:
             return
         for p in ps:
-            if canon_name(p.get("name") or "") not in want:
+            cn = canon_name(p.get("name") or "")
+            if cn not in want:
                 continue
             ps_vram = p.get("size_vram") or 0
-            w = ps_vram / ps_tot if (rv and ps_tot > 0) else 0.0
+            per = by_model.get(cn)
             ram_part = max(0.0, ((p.get("size") or 0) - ps_vram)
                            / (1024 ** 3))
             for g in hw.gpus:
-                rel = (rv.get(g.index, 0.0) * w if w
+                rel = (per.get(g.index, 0.0) if per
                        else ps_vram / (1024 ** 3) * g.used_gb / used_tot)
                 g.used_gb = max(0.0, g.used_gb - rel)
             hw.ram_used_gb = max(0.0, hw.ram_used_gb - ram_part)
@@ -496,6 +543,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         rows = [_model_row(m, ps_names) for m in tags]
         env_cap = int((ollama_server_env(state.cfg.ollama_conf)
                        .get("OLLAMA_CONTEXT_LENGTH") or 0))
+        by_model = state._runner_by_model(ps)
         def _ps_row(p):
             size, vram = p.get("size") or 0, p.get("size_vram") or 0
             proc = p.get("processor")
@@ -520,8 +568,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 elif mf and ps_ctx == mf: tag = "modelfile"
                 elif ps_ctx == 4096 and not env_cap and not mf: tag = "default"
                 else: tag = "explicit"
+            meas = by_model.get(canon_name(p.get("name") or ""))
             return {"name": p.get("name"), "size_gb": round(size/1024**3, 2),
                     "vram_gb": round(vram/1024**3, 2),
+                    "vram_meas_gb": round(sum(meas.values()), 2) if meas
+                                    else None,
+                    "vram_per_gpu": meas or None,
                     "context_length": p.get("context_length"),
                     "ctx_tag": tag, "ctx_native": native,
                     "processor": proc, "expires_at": p.get("expires_at")}
