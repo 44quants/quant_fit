@@ -132,6 +132,7 @@ def ps():
     t = Table(title="ollama ps")
     for c in ("name", "size", "vram", "ctx", "processor", "until"):
         t.add_column(c)
+    partial = False
     for p in rows:
         size, vram = p.get("size") or 0, p.get("size_vram") or 0
         proc = p.get("processor")
@@ -140,11 +141,18 @@ def ps():
             frac = vram / size
             proc = ("GPU" if frac >= 0.999 else "CPU" if frac <= 0.001
                     else f"{round(frac * 100)}% GPU")
+            partial = partial or (0.001 < frac < 0.999)
+        else:
+            partial = partial or bool(proc and "%" in proc and not proc.startswith("100"))
         t.add_row(p["name"], f"{size/1e9:.1f} GB",
                   f"{vram/1e9:.1f} GB",
                   str(p.get("context_length") or "?"),
                   proc or "?", _until(p.get("expires_at")))
     con.print(t)
+    if partial:
+        con.print("[dim]'CPU' share counts host-mmap'd tensors (PLE/expert "
+                  "tables) — check `qfit fit` for real placement, often "
+                  "still all-GPU compute")
 
 
 @app.command()

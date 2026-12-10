@@ -112,6 +112,11 @@ CPU offload path ok.
   media queries (source-order override). Palette cap uses
   `min(px, Nvh)` so short windows don't get squeezed.
 - `node --check qfit/web/*.js` for JS syntax.
+- ollama `processor` "NN% GPU" counts host-RAM bytes as CPU — for PLE
+  archs (qwen4exp, gemma4) that's mmap'd tables, NOT offloaded compute.
+  Live mode calls /api/plan on liveSpecs to split host share into
+  'cpu-map' (mmap'd) vs 'weights' (real offload → CPU badge).
+  Never surface "→ CPU" warnings from raw `size−vram` alone.
 - Split packing keeps `SCHED_MIN_HEADROOM_GIB` (0.45) per GPU and only
   spreads over slots that can hold a compute copy (`_spread_usable`) —
   a too-full GPU doesn't join a split. Aux (mmproj/draft) reserves room

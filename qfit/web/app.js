@@ -238,7 +238,7 @@ function renderPalette() {
         <div class="mmeta">
           <span class="chip ok">live</span>
           <span class="chip acc">${fmtSize(m.vram_gb || 0)} vram</span>
-          ${m.processor ? `<span class="chip">${esc(m.processor)}</span>` : ''}
+          ${m.processor ? `<span class="chip"${/%\s*GPU/.test(m.processor) && !m.processor.startsWith('100') ? ' data-tip="\'CPU\' share = host-RAM bytes — usually cpu-mapped tables, not offloaded compute"' : ''}>${esc(m.processor)}</span>` : ''}
           ${m.context_length ? `<span class="chip mini">ctx ${m.context_length.toLocaleString()}</span>` : ''}
         </div>`;
       c.setAttribute('data-tip', `${m.name} is resident in ollama — live view is read-only`);
@@ -755,18 +755,22 @@ function loadoutCard(l, planned) {
     const psum = parts.reduce((a, p) => a + p[1], 0);
     const pscale = planned.resident && psum > planned.total_gb
       ? planned.total_gb / psum : 1;
+    const partTip = { 'cpu-map': 'cpu-mapped weight tables (PLE/expert side-tables) — mmap\'d in host RAM by design, compute still runs on GPU',
+      kv: 'KV cache — scales with ctx', compute: 'scratch/compute buffers',
+      aux: 'mmproj/draft-model blobs', weights: 'weight bytes resident on GPU',
+      state: 'fixed recurrent/SSM state' };
     for (const [part, gb] of parts) {
       if (!gb) continue;
       const i = H('i');
       i.style.width = (100 * gb * pscale / planned.total_gb) + '%';
       i.style.background = partFill(color, part);
-      i.setAttribute('data-tip', `${part} ${fmtSize(gb * pscale)}${pscale !== 1 ? ' est.' : ''}`);
+      i.setAttribute('data-tip', `${part} ${fmtSize(gb * pscale)}${pscale !== 1 ? ' est.' : ''}${partTip[part] ? ' — ' + partTip[part] : ''}`);
       br.appendChild(i);
     }
     body.appendChild(br);
     const leg = H('div', 'lm-legend');
     leg.innerHTML = parts.filter(p => p[1] > 0.01)
-      .map(([p, g]) => `<span>${p} ${fmtSize(g * pscale)}</span>`).join('')
+      .map(([p, g]) => `<span${partTip[p] ? ` data-tip="${partTip[p]}"` : ''}>${p === 'cpu-map' ? 'cpu-map(RAM)' : p} ${fmtSize(g * pscale)}</span>`).join('')
       + `<span style="margin-left:auto;color:${'var(--accent)'}">${esc(planned.placement)}</span>`;
     body.appendChild(leg);
     // where the load actually lands — per-device segment map (same data
@@ -894,6 +898,9 @@ function sysDigest(v) {
     if (pinnedN.length)
       lines.push(`<div class="sd-line warn" data-tip="${esc(pinnedN.join(', '))}">⚠ ${pinnedN.length} held by pinned gpu layers — set to auto</div>`);
   }
+  const cpuMap = (v?.models || []).reduce((a, m) => a + (m.cpu_weights_gb || 0), 0);
+  if (!offGpu.length && cpuMap > 0.05)
+    lines.push(`<div class="sd-line dim" data-tip="PLE/expert side-tables live in host RAM — mmap'd + lazy-paged by design; compute still runs 100% on GPU">▣ ${cpuMap.toFixed(1)} GiB cpu-mapped in RAM — by design, not an offload</div>`);
   if (ram && ru > rc)
     lines.push(`<div class="sd-line bad">⛔ over RAM by ${(ru - rc).toFixed(1)} GiB</div>`);
   return `<div class="sysd">${rows}${res}${lines.join('')}</div>`;
@@ -908,6 +915,15 @@ const gpuWeight = i => {
   const tot = used.reduce((a, x) => a + x, 0);
   return tot > 0 ? (used[i] || 0) / tot : 1 / Math.max(1, used.length);
 };
+// enrich live models with the plan's cpu-mapped weight share so the RAM
+// bar / CPU badge can tell host-mmap'd tables from real layer offload
+async function loadLivePlan() {
+  const specs = liveSpecs();
+  S.liveCpuMap = {};
+  if (!specs.length) return;
+  const p = await planFor(specs).catch(() => null);
+  for (const m of (p?.models || [])) S.liveCpuMap[m.name] = m.cpu_weights_gb || 0;
+}
 function liveSlots() {
   const res = S.ps || [];
   const slots = S.hw.gpus.map((g, i) => {
@@ -922,9 +938,18 @@ function liveSlots() {
       system_gb: Math.max(0, used - attr), used_gb: attr, free_gb: g.free_gb,
       pct: g.vram_gb ? 100 * used / g.vram_gb : 0, segments: segs };
   });
-  const ramSegs = res
-    .map(m => ({ model: m.name, part: 'weights', gb: Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0)) }))
-    .filter(s => s.gb > 0.05);
+  // host share = size − vram. Known cpu-mapped bytes → 'cpu-map'; a small
+  // remainder is host overhead ('host'), not layer offload → no CPU badge
+  const ramSegs = res.flatMap(m => {
+    const hostGb = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+    if (hostGb <= 0.05) return [];
+    const cm = Math.min(hostGb, (S.liveCpuMap || {})[m.name] || 0);
+    const rest = hostGb - cm;
+    return [
+      cm > 0.05 ? { model: m.name, part: 'cpu-map', gb: cm } : null,
+      rest > 0.05 ? { model: m.name, part: cm > 0.05 ? 'host' : 'weights', gb: rest } : null,
+    ].filter(Boolean);
+  });
   const ramUsed = ramSegs.reduce((a, s) => a + s.gb, 0);
   slots.push({ kind: 'ram', index: -1, name: 'System RAM',
     capacity_gb: S.hw.ram_total_gb, system_gb: Math.max(0, (S.hw.ram_used_gb || 0) - ramUsed),
@@ -952,11 +977,13 @@ function enterLive() {
   renderPalette();
   (async () => {
     await Promise.all([loadHw(), loadModels()]).catch(() => {});
+    await loadLivePlan().catch(() => {});
     renderMachine(); renderLoadout(); renderPalette();
   })();
   clearInterval(S.liveTimer);
   S.liveTimer = setInterval(async () => {
     await Promise.all([loadHw(), loadModels()]).catch(() => {});
+    await loadLivePlan().catch(() => {});
     renderMachine(); renderLoadout(); renderPalette();
   }, 4000);
 }
@@ -965,6 +992,7 @@ function exitLive(specs) {
   S.live = false;
   $('#btn-live')?.classList.remove('on');
   clearInterval(S.liveTimer); S.liveTimer = 0;
+  S.liveCpuMap = {};
   if (specs) { S.loadout = specs; for (const l of specs) colorFor(l.name); }
   renderPalette(); renderLoadout(); renderMachine(); schedulePlan();
 }
@@ -994,12 +1022,18 @@ function renderLive() {
     d.appendChild(head);
     const b = H('div', 'lm-body');
     const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+    const partialGpu = /%\s*GPU/.test(m.processor || '') && !m.processor.startsWith('100');
+    const cmGb = (S.liveCpuMap || {})[m.name] || 0;
     b.innerHTML = `<div class="lm-live-rows">`
       + `<div class="llr"><span>vram</span><b>${fmtSize(m.vram_gb)}</b></div>`
       + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
-      + `<div class="llr"><span>processor</span><b>${esc(m.processor || '—')}</b></div>`
+      + `<div class="llr"><span>processor</span><b${partialGpu ? ' data-tip="ps counts host-RAM bytes as \'CPU\' — for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute"' : ''}>${esc(m.processor || '—')}</b></div>`
       + `<div class="llr"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
       + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
+      + (partialGpu && cmGb > 0.3
+        ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
+        : partialGpu && ram > 0.3
+          ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);

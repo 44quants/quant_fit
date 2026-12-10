@@ -119,7 +119,9 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       const what = seg.model
         ? `${seg.model} · ${seg.part}`
         : 'system reserved';
-      opts.onSegHover(`${what} · ${fmtSize(seg.gb)} on ${slotName}`, e);
+      const note = seg.part === 'cpu-map' || seg.part === 'experts'
+        ? ' — host-mmap\'d, compute stays on GPU' : '';
+      opts.onSegHover(`${what} · ${fmtSize(seg.gb)} on ${slotName}${note}`, e);
       opts.onModelHover && opts.onModelHover(seg.model);
     } else if (e.type === 'mousemove') {
       opts.onSegHoverMove && opts.onSegHoverMove(e);
