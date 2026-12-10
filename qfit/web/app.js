@@ -13,7 +13,7 @@ const S = window.QFIT = {
   liveCpuMap: {}, busy: {},    // name → 'loading'|'unloading' (real ops)
   plan: null, pulls: {},
   colors: (() => {        // model -> hex — persisted, reload-stable
-    try { return JSON.parse(localStorage.getItem('qfit-colors')) || {}; }
+    try { return JSON.parse(localStorage.getItem('qfit-colors2')) || {}; }
     catch { return {}; } })(),
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
@@ -203,18 +203,44 @@ function showAbout() {
 }
 
 const saveColors = () => {
-  try { localStorage.setItem('qfit-colors', JSON.stringify(S.colors)); } catch {}
+  try { localStorage.setItem('qfit-colors2', JSON.stringify(S.colors)); } catch {}
+};
+const _hsl = PALETTE.map(hex => {
+  const r = parseInt(hex.slice(1, 3), 16) / 255,
+        g = parseInt(hex.slice(3, 5), 16) / 255,
+        b = parseInt(hex.slice(5, 7), 16) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) h = (mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2
+                                                      : (r - g) / d + 4) * 60;
+  if (h < 0) h += 360;
+  return [h, d ? d / (1 - Math.abs(mx + mn - 1)) : 0, (mx + mn) / 2];
+});
+// perceptual distance — hue circle dominates, sat/light as tie breakers
+const _cdist = (a, b) => {
+  const dh = Math.min(Math.abs(a[0] - b[0]), 360 - Math.abs(a[0] - b[0])) / 180;
+  return dh * 2 + Math.abs(a[1] - b[1]) * 0.4 + Math.abs(a[2] - b[2]) * 0.4;
 };
 function colorFor(name) {
   if (!S.colors[name]) {
     const used = new Set(Object.values(S.colors));
-    // hash the name → probe palette from a deterministic start index, so a
-    // model keeps its color across reloads and ps-order changes
+    // pick the palette color maximizing min-perceptual-distance to colors
+    // already in use — candidates scanned in name-hash-rotated order so
+    // the pick is deterministic per (name, used-set) and ties spread out
+    const cand = PALETTE.filter(c => !used.has(c));
+    const pool = cand.length ? cand : PALETTE;   // >palette models: reuse
     let h = 5381;
     for (let i = 0; i < name.length; i++) h = ((h * 33) ^ name.charCodeAt(i)) >>> 0;
-    const p = h % PALETTE.length;
-    S.colors[name] = [...PALETTE.slice(p), ...PALETTE.slice(0, p)]
-      .find(c => !used.has(c)) || PALETTE[p];
+    const order = [...pool.slice(h % pool.length), ...pool.slice(0, h % pool.length)];
+    let best = order[0], bestScore = -1;
+    for (const c of order) {
+      const hc = _hsl[PALETTE.indexOf(c)];
+      const score = used.size
+        ? Math.min(...[...used].map(u => _cdist(hc, _hsl[PALETTE.indexOf(u)])))
+        : 0;
+      if (score > bestScore) { best = c; bestScore = score; }
+    }
+    S.colors[name] = best;
     saveColors();
   }
   return S.colors[name];
