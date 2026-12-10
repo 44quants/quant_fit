@@ -37,10 +37,7 @@ def _gib(x: float) -> str:
 @app.command()
 def serve():
     """Run the QuantFit daemon (UI + API on :8401)."""
-    cfg = _cfg()
-    con.print(f"[bold]QuantFit[/] → http://127.0.0.1:{cfg.port}  "
-          f"(token: [dim]{cfg.conf_dir}/token[/])")
-    _serve(cfg)
+    _serve(_cfg())
 
 
 @app.command()

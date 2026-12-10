@@ -654,4 +654,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 def serve(cfg: Config | None = None) -> None:
     cfg = cfg or Config()
     app = create_app(cfg)
+    tok = ensure_token(cfg.conf_dir)
+    print(f"QuantFit → http://127.0.0.1:{cfg.port}", flush=True)
+    print(f"login → http://127.0.0.1:{cfg.port}/?token={tok}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=cfg.port, log_level="warning")
