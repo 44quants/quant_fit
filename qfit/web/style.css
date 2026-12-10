@@ -156,14 +156,14 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .dlg-b { font-size: 12px; color: var(--fg2); line-height: 1.55; margin-bottom: 14px; }
 .dlg-a { display: flex; gap: 8px; justify-content: flex-end; }
 .dlg-a .danger { border-color: var(--red); color: var(--red);
-  animation: bd-pulse-red 1.5s ease-in-out infinite; }
+  transition: box-shadow .18s ease, border-color .18s ease, color .18s ease; }
 .dlg-a .go { border-color: var(--accent); color: var(--accent);
-  animation: bd-pulse-acc 1.5s ease-in-out infinite; }
-@keyframes bd-pulse-red { 50% { border-color: rgba(224,49,79,.18); } }
-@keyframes bd-pulse-acc { 50% { border-color: rgba(94,234,212,.18); } }
+  transition: box-shadow .18s ease, border-color .18s ease, color .18s ease; }
 .ctx-tag { font-style: normal; color: var(--dim); font-size: 10px; cursor: help; }
-.dlg-a .danger:hover { color: #ff6b81; }
-.dlg-a .go:hover { color: #8ff5e3; }
+.dlg-a .danger:hover { color: #ff6b81;
+  box-shadow: 0 0 10px rgba(224,49,79,.55), inset 0 0 6px rgba(224,49,79,.25); }
+.dlg-a .go:hover { color: #8ff5e3;
+  box-shadow: 0 0 10px rgba(94,234,212,.55), inset 0 0 6px rgba(94,234,212,.25); }
 .lo-list { max-height: 46vh; overflow: auto; margin-bottom: 12px; }
 .lo-row { display: flex; align-items: center; gap: 10px; padding: 7px 4px;
   border-bottom: 1px solid var(--line); }
