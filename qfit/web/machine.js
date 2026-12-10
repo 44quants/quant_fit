@@ -70,9 +70,10 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const gpus = slots.filter(s => s.kind === 'gpu');
   const ram = slots.find(s => s.kind === 'ram');
   const hl = opts.highlight || null;
-  // layout: title ~56 | cpu/dimms row → gpuY0 | gpus ×(132+16) | psu ~60
+  // layout: title ~56 | top row (cpu 188h | dimm bank | store+psu col) | gpus
   const vw = 960;
-  const vh = 268 + gpus.length * 148 + 84;
+  const gpuH = 150, gpuGap = 18, gpuY0 = 256;
+  const vh = gpuY0 + gpus.length * (gpuH + gpuGap) + 22;
   svg.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
   svg.dataset.vbH = vh;
 
@@ -181,28 +182,32 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     bg.addEventListener('mouseleave', hov);
   }
 
-  // ---------------- RAM DIMMs (visual) — next to CPU
-  const dimmX0 = cpuX + cpuW + 34, dimmY = 60, dimmH = 158, dimmW = 22, dimmGap = 9;
+  // ---------------- RAM DIMMs — the one place RAM lives now.
+  // Bigger modules, full segment highlighting, model chips below.
+  const ramZoneX = 230, ramZoneW = 470;          // CPU frame → right column
   const ramCap = ram ? ram.capacity_gb : hw.ram_total_gb;
   const ramFull = ram ? (ram.used_gb + ram.system_gb) : hw.ram_used_gb;
-  const nDim = 4;
+  const nDim = 4, dimmW = 58, dimmGap = 20, dimmH = 144, dimmY = 51;
+  const bankW = nDim * dimmW + (nDim - 1) * dimmGap;
+  const dimmX0 = ramZoneX + (ramZoneW - bankW) / 2;
   const dimmBank = el('g', {}, board);
   clickable(dimmBank, { kind: 'ram' });
-  el('rect', { x: dimmX0 - 6, y: dimmY - 22, width: nDim * (dimmW + dimmGap) - dimmGap + 12,
-               height: dimmH + 60, fill: 'transparent' }, dimmBank);
-  // each DIMM is a miniature of the SYSTEM RAM column: same stacked
-  // semantics — system gray at the bottom, model segments in palette colors
+  el('rect', { x: ramZoneX - 4, y: 40, width: ramZoneW + 8, height: 200,
+               fill: 'transparent' }, dimmBank);
+  // each DIMM is a share of the same stick-of-truth stack: system gray at
+  // the bottom, model segments in palette colors — same semantics the
+  // old SYSTEM RAM column had, now with hl/dimmed like GPU bars
   const dimmSegs = ram
     ? [{ model: '', part: 'system', gb: ram.system_gb }, ...ram.segments]
     : [{ model: '', part: 'system', gb: ramFull }];
   const dimmTotal = Math.max(ramCap, 0.01);
   for (let i = 0; i < nDim; i++) {
     const x = dimmX0 + i * (dimmW + dimmGap);
-    const dg = el('g', {}, dimmBank);
-    el('rect', { x: x - 3, y: dimmY - 4, width: dimmW + 6, height: dimmH + 8, rx: 4, class: 'dev-frame' }, dg);
-    el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 2, fill: 'url(#dimm-tex)', stroke: '#2a3347' }, dg);
+    const dg = el('g', { class: 'dimm' }, dimmBank);
+    el('rect', { x: x - 4, y: dimmY - 5, width: dimmW + 8, height: dimmH + 10, rx: 5, class: 'dev-frame' }, dg);
+    el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 3, fill: 'url(#dimm-tex)', stroke: '#2a3347' }, dg);
     const clip = el('clipPath', { id: `clip-dimm${i}` }, defs);
-    el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 2 }, clip);
+    el('rect', { x, y: dimmY, width: dimmW, height: dimmH, rx: 3 }, clip);
     const stack = el('g', { 'clip-path': `url(#clip-dimm${i})` }, dg);
     let acc = 0;
     for (const s of dimmSegs) {
@@ -210,103 +215,121 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       if (h < 0.8) { acc += s.gb; continue; }
       const y = dimmY + dimmH - dimmH * (acc + s.gb) / dimmTotal;
       const fill = s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part);
-      const r = el('rect', { x, y, width: dimmW, height: h, fill,
-                             'data-model': s.model || '', opacity: .85 }, stack);
-      r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
+      const r = el('rect', {
+        x: x + 1, y: y + 0.4, width: dimmW - 2, height: Math.max(0, h - 0.8), rx: 1.5,
+        class: 'seg' + segCls(s, hl), fill, opacity: .85,
+        'data-model': s.model || '', 'data-part': s.part || '' }, stack);
+      // the same (model,part) slice exists on every stick — light them as one
+      const group = on => dimmBank.querySelectorAll('.seg').forEach(q =>
+        q.classList.toggle('dhl', on && q.dataset.model === s.model && q.dataset.part === s.part));
+      r.addEventListener('mouseenter', e => { group(true); segHover(e, s, 'RAM'); });
       r.addEventListener('mousemove', e => segHover(e, s, 'RAM'));
-      r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
+      r.addEventListener('mouseleave', e => { group(false); segHover(e, s, 'RAM'); });
       acc += s.gb;
     }
     // contact pins at bottom
-    el('rect', { x, y: dimmY + dimmH - 6, width: dimmW, height: 6, fill: '#c9a86a', opacity: .5 }, dg);
-    dg.setAttribute('class', 'dimm');
+    el('rect', { x, y: dimmY + dimmH - 7, width: dimmW, height: 7, fill: '#c9a86a', opacity: .5 }, dg);
   }
-  txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY - 16, 'RAM', 'mch-title', 'middle');
-  txt(board, dimmX0 + (nDim * (dimmW + dimmGap)) / 2 - dimmGap / 2, dimmY + dimmH + 26,
-      `${fmtGB(ramFull)} / ${fmtGB(ramCap)} GiB`, 'mch-cap', 'middle');
+  const ramLbl = txt(board, dimmX0 + bankW / 2, 34, '', 'mch-title', 'middle');
+  ramLbl.textContent = '';
+  const _t = el('tspan', {}, ramLbl); _t.textContent = 'RAM';
+  const _c = el('tspan', { dx: 10, class: 'mch-cap' }, ramLbl);
+  _c.textContent = `${fmtGB(ramFull)} / ${fmtGB(ramCap)} GiB`;
+  // overflow: models need more RAM than the sticks can hold
+  if (ramFull > ramCap) {
+    el('rect', { x: dimmX0 - 9, y: dimmY - 10, width: bankW + 18, height: dimmH + 20, rx: 8,
+                 fill: 'none', stroke: 'var(--red)', 'stroke-width': 1.6,
+                 'stroke-dasharray': '6 4', opacity: .8 }, dimmBank);
+    const tag = txt(dimmBank, dimmX0 + bankW / 2, dimmY - 16,
+        `needs ${fmtSize(ramFull - ramCap)} more`, 'seg-label', 'middle');
+    tag.style.fill = 'var(--red)';
+  }
+  // docked model chips under the bank — name + RAM share, GPU pill style
+  const ramGb = {};
+  for (const s of (ram?.segments || [])) if (s.model) ramGb[s.model] = (ramGb[s.model] || 0) + s.gb;
+  const ramModels = [...new Set((ram?.segments || []).map(s => s.model).filter(Boolean))];
+  if (ramModels.length) {
+    const rcw = s => Math.min(190, 40 + Math.min(s.length, 24) * 6.0);
+    const rlbl = mn => `${(opts.displayName || (n => n.split(':')[0].split('/').pop()))(mn)} ${fmtSize(ramGb[mn])}`;
+    const rlbls = ramModels.map(rlbl);
+    let tw = rlbls.reduce((a, s) => a + rcw(s), 0) + 8 * (rlbls.length - 1);
+    const shrink = Math.min(1, (ramZoneW - 16) / tw);
+    let cx = ramZoneX + (ramZoneW - tw * shrink) / 2;
+    const cy = dimmY + dimmH + 14;
+    for (let k = 0; k < ramModels.length; k++) {
+      const mn = ramModels[k];
+      const cw = Math.max(46, rcw(rlbls[k]) * shrink);
+      const cg = el('g', { class: 'mchip' + (hl ? (mn === hl ? ' hl' : ' dimmed') : ''),
+                   'data-model': mn, 'data-tip': mn }, dimmBank);
+      el('rect', { x: cx, y: cy, width: cw, height: 20, rx: 5,
+                   fill: mix(colors[mn] || '#888', '#000000', 0.55),
+                   stroke: colors[mn] || '#888', 'stroke-width': 1 }, cg);
+      const chars = Math.max(3, Math.floor((cw - 16) / 5.6));
+      const size = fmtSize(ramGb[mn]);
+      const name = (opts.displayName || (n => n.split(':')[0].split('/').pop()))(mn);
+      const lbl = rlbls[k].length <= chars ? rlbls[k]
+        : `${name.slice(0, Math.max(3, chars - size.length - 1))}… ${size}`;
+      txt(cg, cx + cw / 2, cy + 14, lbl, 'seg-label', 'middle')
+        .style.fill = '#e8ecf4';
+      cg.addEventListener('mouseenter', () => opts.onModelHover && opts.onModelHover(mn));
+      cg.addEventListener('mouseleave', () => opts.onModelHover && opts.onModelHover(null));
+      cx += cw + 8;
+    }
+  }
 
-  // ---------------- disk / models store chip (top right zone)
-  const diskX = 706, diskY = 60;
-  const diskW = Math.min(330, 940 - diskX - 14), diskH = 96;
-  const disk = el('g', { transform: `translate(${diskX},${diskY})` }, board);
+  // ---------------- right column: MODEL STORE over PSU
+  // Together they match the CPU frame height (46..234) so the top row
+  // reads as one band, and the GPUs below get the full board width.
+  const rcX = 714, rcW = 226;
+  const stY = 46, stH = 110;
+  const disk = el('g', { transform: `translate(${rcX},${stY})` }, board);
   clickable(disk, { kind: 'disk' });
-  el('rect', { x: 0, y: 0, width: diskW, height: diskH, rx: 8, class: 'dev-frame' }, disk);
-  el('rect', { x: 10, y: 20, width: 30, height: 56, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, disk);
-  el('circle', { cx: 25, cy: 48, r: 9, fill: 'none', stroke: '#39435a' }, disk);
-  el('circle', { cx: 25, cy: 48, r: 2.5, fill: '#39435a' }, disk);
-  txt(disk, 52, 28, 'MODEL STORE', 'mch-title');
-  txt(disk, 52, 47, hw.ollama_models_dir || '~/.ollama', 'mch-cap');
+  el('rect', { x: 0, y: 0, width: rcW, height: stH, rx: 8, class: 'dev-frame' }, disk);
+  el('rect', { x: 10, y: 18, width: 26, height: 50, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, disk);
+  el('circle', { cx: 23, cy: 43, r: 8, fill: 'none', stroke: '#39435a' }, disk);
+  el('circle', { cx: 23, cy: 43, r: 2.2, fill: '#39435a' }, disk);
+  txt(disk, 46, 24, 'MODEL STORE', 'mch-title');
+  txt(disk, 46, 41, hw.ollama_models_dir || '~/.ollama', 'mch-cap');
   const diskPct = hw.disk_total_gb ? 100 * (hw.disk_total_gb - hw.disk_free_gb) / hw.disk_total_gb : 0;
-  el('rect', { x: 52, y: 66, width: diskW - 64, height: 7, rx: 3.5, class: 'bar-track' }, disk);
-  el('rect', { x: 52, y: 66, width: (diskW - 64) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
+  el('rect', { x: 46, y: 56, width: rcW - 58, height: 7, rx: 3.5, class: 'bar-track' }, disk);
+  el('rect', { x: 46, y: 56, width: (rcW - 58) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
                fill: diskPct > 90 ? 'var(--red)' : 'var(--dim)' }, disk);
-  txt(disk, 52, 87, `${fmtSize(hw.disk_free_gb)} free`, 'mch-cap');
-
-  // pending downloads note
+  txt(disk, 46, 76, `${fmtSize(hw.disk_free_gb)} free`, 'mch-cap');
+  // pending downloads note (inside the box now — the column below is PSU)
   const pulling = opts.pulling || {};
   const pullNames = Object.keys(pulling).filter(k =>
     !['done', 'error', 'stale'].includes(pulling[k].status));
   if (pullNames.length) {
     const p0 = pulling[pullNames[0]];
-    txt(disk, 52, diskH + 18,
+    txt(disk, 46, 94,
         `↓ pulling ${pullNames[0]} ${p0.pct ?? ''}%` +
         (p0.total_gb > 0 ? ` · ${fmtSizeDec(p0.done_gb)} / ${fmtSizeDec(p0.total_gb)}` : ''),
         'mch-cap').style.fill = 'var(--orange)';
   }
 
-  // ---------------- system RAM column (far right)
-  const ramColX = diskX, ramColY = diskY + diskH + 30;
-  const ramColW = diskW, ramColH = vh - ramColY - 96;
-  const ramG = el('g', { transform: `translate(${ramColX},${ramColY})` }, board);
-  clickable(ramG, { kind: 'ram' });
-  el('rect', { x: 0, y: 0, width: ramColW, height: ramColH, rx: 8, class: 'dev-frame' }, ramG);
-  txt(ramG, 14, 20, 'SYSTEM RAM', 'mch-title');
-  txt(ramG, ramColW - 12, 20, `${fmtGB(ram?.used_gb + ram?.system_gb)} / ${fmtGB(ramCap)} GiB`, 'mch-cap', 'end');
-  // vertical stacked bar
-  const barX = 14, barY = 30, barW = ramColW - 28, barH = ramColH - 66;
-  el('rect', { x: barX, y: barY, width: barW, height: barH, rx: 5, class: 'bar-track' }, ramG);
-  if (ram) {
-    let acc = 0;
-    const total = Math.max(ram.capacity_gb, 0.01);
-    const segs = [{ model: '', part: 'system', gb: ram.system_gb }, ...ram.segments];
-    const over = (ram.used_gb + ram.system_gb) > ram.capacity_gb;
-    const clip = el('clipPath', { id: 'clip-ram' }, defs);
-    el('rect', { x: barX, y: barY, width: barW, height: barH, rx: 5 }, clip);
-    const ramSeg = el('g', { 'clip-path': 'url(#clip-ram)' }, ramG);
-    for (const s of segs) {
-      const h = barH * s.gb / total;
-      if (h < 0.5) { acc += s.gb; continue; }
-      const y = barY + barH - barH * (acc + s.gb) / total;
-      const fill = s.part === 'system' ? '#39414f' : partFill(colors[s.model] || '#888', s.part);
-      const r = el('rect', {
-        x: barX + 1, y: y + 0.4, width: barW - 2, height: Math.max(0, h - 0.8),
-        class: 'seg' + segCls(s, hl), rx: 1.5,
-        fill, 'data-model': s.model || '',
-      }, ramSeg);
-      r.addEventListener('mouseenter', e => segHover(e, s, 'RAM'));
-      r.addEventListener('mousemove', e => segHover(e, s, 'RAM'));
-      r.addEventListener('mouseleave', e => segHover(e, s, 'RAM'));
-      if (h > 13 && s.gb > 0.3) {
-        const t = txt(ramSeg, barX + barW / 2, y + h / 2 + 3,
-            `${s.model ? (opts.displayName || (n => n.split(':')[0].split('/').pop()))(s.model).slice(0, 14) : 'system'} ${fmtSize(s.gb)}`,
-            'seg-label', 'middle');
-        t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
-      }
-      acc += s.gb;
-    }
-    if (over) {
-      el('rect', { x: -1.5, y: -1.5, width: ramColW + 3, height: ramColH + 3, rx: 9,
-                   fill: 'none', stroke: 'var(--red)', 'stroke-width': 1.6,
-                   'stroke-dasharray': '6 4', opacity: .8 }, ramG);
-      const tag = txt(ramG, ramColW / 2, ramColH - 8,
-          `needs ${fmtSize(ram.used_gb + ram.system_gb - ram.capacity_gb)} more`, 'seg-label', 'middle');
-      tag.style.fill = 'var(--red)';
-    }
+  const psuY = stY + stH + 14, psuH = 64;
+  const psu = el('g', { transform: `translate(${rcX},${psuY})` }, board);
+  clickable(psu, { kind: 'psu' });
+  el('rect', { x: 0, y: 0, width: rcW, height: psuH, rx: 8, class: 'dev-frame' }, psu);
+  txt(psu, 16, 24, 'PSU', 'mch-title');
+  txt(psu, 16, 44, 'powering the fit', 'mch-cap');
+  // kettle-plug inlet + fan grille — PSU hardware cues
+  el('rect', { x: rcW - 62, y: 18, width: 18, height: 26, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, psu);
+  el('rect', { x: rcW - 57, y: 24, width: 3, height: 6, rx: 1, fill: '#39435a' }, psu);
+  el('rect', { x: rcW - 51, y: 24, width: 3, height: 6, rx: 1, fill: '#39435a' }, psu);
+  const fgx = rcW - 24, fgy = 31;
+  el('circle', { cx: fgx, cy: fgy, r: 15, fill: '#1b2230', stroke: '#2a3347' }, psu);
+  for (let a = 0; a < 6; a++) {
+    const ang = a * Math.PI / 3 + 0.26;
+    el('line', { x1: fgx + 3.4 * Math.cos(ang), y1: fgy + 3.4 * Math.sin(ang),
+                 x2: fgx + 13 * Math.cos(ang), y2: fgy + 13 * Math.sin(ang),
+                 stroke: '#39435a', 'stroke-width': 1.6 }, psu);
   }
+  el('circle', { cx: fgx, cy: fgy, r: 4, fill: '#232b3a', stroke: '#39435a' }, psu);
 
-  // ---------------- GPU cards (the stars)
-  const gpuX0 = 40, gpuY0 = cpuY + cpuH + 44;
-  const gpuW = 640, gpuH = 132, gpuGap = 16;
+  // ---------------- GPU cards (the stars) — full board width now
+  const gpuX0 = 40;
+  const gpuW = 900;
   gpus.forEach((g, gi) => {
     const y = gpuY0 + gi * (gpuH + gpuGap);
     const gg = el('g', { transform: `translate(${gpuX0},${y})` }, board);
@@ -454,18 +477,6 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     }
   });
 
-  // ---------------- PSU hint bottom-left
-  const psuY = gpuY0 + gpus.length * (gpuH + gpuGap) + 6;
-  if (psuY + 60 < vh) {
-    const psu = el('g', { transform: `translate(${gpuX0},${psuY})` }, board);
-    clickable(psu, { kind: 'psu' });
-    el('rect', { x: 0, y: 0, width: 200, height: 52, rx: 8, class: 'dev-frame' }, psu);
-    for (let i = 0; i < 12; i++) {
-      el('rect', { x: 14 + (i % 6) * 9, y: 12 + Math.floor(i / 6) * 12, width: 5, height: 8, rx: 1, fill: '#232b3a' }, psu);
-    }
-    txt(psu, 82, 24, 'PSU', 'mch-cap');
-    txt(psu, 82, 38, 'powering the fit', 'mch-cap');
-  }
   return { height: vh };
 }
 

@@ -12,7 +12,9 @@ const S = window.QFIT = {
   live: false, liveTimer: 0,   // LIVE mode: board shows real ollama state
   liveCpuMap: {}, busy: {},    // name → 'loading'|'unloading' (real ops)
   plan: null, pulls: {},
-  colors: {},             // model -> hex
+  colors: (() => {        // model -> hex — persisted, reload-stable
+    try { return JSON.parse(localStorage.getItem('qfit-colors')) || {}; }
+    catch { return {}; } })(),
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
   verifying: false, verifyLog: [], verifyArm: 0, verifs: [],
@@ -101,11 +103,39 @@ function confirmUnload(m) {
   ok.focus();
 }
 
+// About — the footer line as a proper app dialog
+function showAbout() {
+  const ov = H('div', 'ovl');
+  ov.innerHTML = `<div class="dlg about">
+    <img src="/logo.svg" alt="">
+    <div class="ab-t">QuantFit</div>
+    <div class="ab-s">Local Models Sizing</div>
+    <div class="ab-c">© 44quants</div>
+    <div class="dlg-a"><button>close</button></div>
+  </div>`;
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape' || e.key === 'Enter') close(); };
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  ov.querySelector('button').addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(ov);
+  ov.querySelector('button').focus();
+}
+
+const saveColors = () => {
+  try { localStorage.setItem('qfit-colors', JSON.stringify(S.colors)); } catch {}
+};
 function colorFor(name) {
   if (!S.colors[name]) {
-    const used = Object.values(S.colors);
-    S.colors[name] = PALETTE.find(c => !used.includes(c)) ||
-      PALETTE[Object.keys(S.colors).length % PALETTE.length];
+    const used = new Set(Object.values(S.colors));
+    // hash the name → probe palette from a deterministic start index, so a
+    // model keeps its color across reloads and ps-order changes
+    let h = 5381;
+    for (let i = 0; i < name.length; i++) h = ((h * 33) ^ name.charCodeAt(i)) >>> 0;
+    const p = h % PALETTE.length;
+    S.colors[name] = [...PALETTE.slice(p), ...PALETTE.slice(0, p)]
+      .find(c => !used.has(c)) || PALETTE[p];
+    saveColors();
   }
   return S.colors[name];
 }
@@ -648,7 +678,7 @@ function addToLoadout(spec) {
 }
 function removeFromLoadout(l) {
   S.loadout = S.loadout.filter(x => x !== l);
-  if (!S.loadout.some(x => x.name === l.name)) delete S.colors[l.name];
+  if (!S.loadout.some(x => x.name === l.name)) { delete S.colors[l.name]; saveColors(); }
   renderLoadout(); renderPalette(); schedulePlan();
 }
 
@@ -1182,7 +1212,7 @@ function renderLoadout() {
     });
     $('#btn-optimize')?.addEventListener('click', autoFitAll);
     $('#btn-clear')?.addEventListener('click', () => {
-      S.loadout = []; S.colors = {}; S.plan = null;
+      S.loadout = []; S.colors = {}; S.plan = null; saveColors();
       renderLoadout(); renderMachine();
     });
     $('#btn-save')?.addEventListener('click', async () => {
@@ -1763,6 +1793,10 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#btn-live')?.addEventListener('click', liveToggle);
   $('#btn-live')?.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); liveToggle(); }
+  });
+  $('#nav-about')?.addEventListener('click', showAbout);
+  $('#nav-about')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showAbout(); }
   });
   boot().catch(e => {
     $('#app').innerHTML = `<div class="loading">failed to start: ${esc(e.message)}</div>`;
