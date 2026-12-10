@@ -77,57 +77,100 @@ async function liveUnload(name) {
   delete S.busy[name];
   renderPalette(); renderMachine(); renderLoadout();
 }
+// shared confirm dialog — Esc/backdrop/cancel dismiss, ok fires onOk
+function confirmDlg({ title, body, ok = 'ok', okClass = '', onOk }) {
+  const ov = H('div', 'ovl');
+  ov.innerHTML = `<div class="dlg">
+    <div class="dlg-t">${title}</div>
+    <div class="dlg-b">${body}</div>
+    <div class="dlg-a">
+      <button class="${okClass}">${ok}</button>
+      <button>cancel</button>
+    </div></div>`;
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  const [okB, no] = ov.querySelectorAll('button');
+  okB.addEventListener('click', () => { close(); onOk && onOk(); });
+  no.addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(ov);
+  okB.focus();
+}
 // confirmation popup before a real load — this is live hardware, not a sim
 function confirmLoad(name) {
   const m = (S.models || []).find(x => x.name === name);
-  const ov = H('div', 'ovl');
-  ov.innerHTML = `<div class="dlg">
-    <div class="dlg-t">load ${esc(dispName(name))}?</div>
-    <div class="dlg-b">
-      you're in <b>live mode</b> — this really loads the model into ollama:
+  confirmDlg({
+    title: `load ${esc(dispName(name))}?`,
+    body: `you're in <b>live mode</b> — this really loads the model into ollama:
       ${m?.size_gb ? `about <b>${fmtSize(m.size_gb)}</b> is claimed on the ` : 'memory is claimed on the '}
       physical GPU(s) and the model stays resident until you unload it or
       its keep-alive expires. load time ranges from seconds to minutes
-      depending on size.
-    </div>
-    <div class="dlg-a">
-      <button class="go">load</button>
-      <button>cancel</button>
-    </div></div>`;
-  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
-  const onKey = e => { if (e.key === 'Escape') close(); };
-  ov.addEventListener('click', e => { if (e.target === ov) close(); });
-  const [ok, no] = ov.querySelectorAll('button');
-  ok.addEventListener('click', () => { close(); liveLoad(name); });
-  no.addEventListener('click', close);
-  document.addEventListener('keydown', onKey);
-  document.body.appendChild(ov);
-  ok.focus();
+      depending on size.`,
+    ok: 'load', okClass: 'go', onOk: () => liveLoad(name),
+  });
 }
 // confirmation popup before a real unload — spells out the consequences
 function confirmUnload(m) {
-  const ov = H('div', 'ovl');
   const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
-  ov.innerHTML = `<div class="dlg">
-    <div class="dlg-t">unload ${esc(m.name)}?</div>
-    <div class="dlg-b">
-      frees ${fmtSize(m.vram_gb || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''} now,
+  confirmDlg({
+    title: `unload ${esc(m.name)}?`,
+    body: `frees ${fmtSize(m.vram_gb || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''} now,
       but any in-flight request is dropped and the next prompt cold-starts
-      the runner — reload takes seconds to minutes depending on size.
-    </div>
-    <div class="dlg-a">
-      <button class="danger">unload</button>
-      <button>cancel</button>
-    </div></div>`;
+      the runner — reload takes seconds to minutes depending on size.`,
+    ok: 'unload', okClass: 'danger', onOk: () => liveUnload(m.name),
+  });
+}
+// confirmation popup before a saved loadout replaces the current one
+function confirmReplaceLoad(lo, apply) {
+  const n = (lo.spec.models || []).length;
+  confirmDlg({
+    title: `load ${esc(lo.name)}?`,
+    body: `replaces your current loadout (<b>${S.loadout.length}</b>
+      model${S.loadout.length === 1 ? '' : 's'}, unsaved) with the saved one
+      (<b>${n}</b> model${n === 1 ? '' : 's'}).`,
+    ok: 'load', okClass: 'go', onOk: apply,
+  });
+}
+// manage dialog — list every saved loadout with a two-step delete
+async function showLoadouts() {
+  const d = await api('/api/loadouts');
+  const los = d.loadouts || [];
+  const ov = H('div', 'ovl');
+  ov.innerHTML = `<div class="dlg" style="min-width:min(360px, calc(100vw - 40px))">
+    <div class="dlg-t">saved loadouts</div>
+    <div class="lo-list"></div>
+    <div class="dlg-a"><button>close</button></div></div>`;
+  const list = ov.querySelector('.lo-list');
+  if (!los.length)
+    list.innerHTML = `<div class="dlg-b" style="margin:0">nothing saved yet —
+      build a loadout, then “save loadout…”</div>`;
+  for (const lo of los) {
+    const ms = lo.spec.models || [];
+    const gb = ms.reduce((a, m) => a + (m.size_gib || m.size_gb || 0), 0);
+    const row = H('div', 'lo-row');
+    row.innerHTML = `<span class="lo-name">${esc(lo.name)}</span>
+      <span class="lo-meta">${ms.length} model${ms.length === 1 ? '' : 's'}${gb ? ` · ${fmtSize(gb)}` : ''}</span>
+      <button class="lo-x" data-tip="delete ${esc(lo.name)}">✕</button>`;
+    const x = row.querySelector('.lo-x');
+    x.addEventListener('click', async () => {
+      if (x.dataset.armed) {
+        await api(`/api/loadouts/${encodeURIComponent(lo.name)}`, { method: 'DELETE' });
+        row.remove(); loadLoadouts();
+        toast(`loadout ${lo.name} deleted`);
+      } else {
+        x.dataset.armed = '1'; x.textContent = 'sure?'; x.classList.add('armed');
+        setTimeout(() => { delete x.dataset.armed; x.textContent = '✕'; x.classList.remove('armed'); }, 3000);
+      }
+    });
+    list.appendChild(row);
+  }
   const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
   const onKey = e => { if (e.key === 'Escape') close(); };
   ov.addEventListener('click', e => { if (e.target === ov) close(); });
-  const [ok, no] = ov.querySelectorAll('button');
-  ok.addEventListener('click', () => { close(); liveUnload(m.name); });
-  no.addEventListener('click', close);
+  ov.querySelector('.dlg-a button').addEventListener('click', close);
   document.addEventListener('keydown', onKey);
   document.body.appendChild(ov);
-  ok.focus();
 }
 
 // About — the footer line as a proper app dialog
@@ -1268,20 +1311,41 @@ function renderLoadout() {
       loadLoadouts();
     });
     const pick = $('#loadout-pick');
-    for (const lo of S.loadouts || []) {
-      const o = H('option', null, lo.name); o.value = lo.name;
-      pick.appendChild(o);
-    }
+    const fillPick = () => {
+      pick.innerHTML = '<option value="">load…</option>';
+      for (const lo of S.loadouts || []) {
+        const o = H('option', null, lo.name); o.value = lo.name;
+        pick.appendChild(o);
+      }
+      const om = H('option', null, '— manage…');
+      om.value = '__manage';
+      pick.appendChild(om);
+    };
+    fillPick();
+    // stale-proof: quiet refresh before the dropdown opens — only rebuilds
+    // options when the saved set actually changed
+    pick.addEventListener('pointerdown', () => {
+      api('/api/loadouts').then(d => {
+        const los = d.loadouts || [];
+        if (los.map(x => x.name).join() === (S.loadouts || []).map(x => x.name).join()) return;
+        S.loadouts = los; fillPick();
+      }).catch(() => {});
+    });
     pick.addEventListener('change', async () => {
-      if (!pick.value) return;
+      const v = pick.value;
+      pick.value = '';
+      if (!v) return;
+      if (v === '__manage') { showLoadouts(); return; }
       const d = await api('/api/loadouts');
-      const lo = (d.loadouts || []).find(x => x.name === pick.value);
-      if (lo) {
+      const lo = (d.loadouts || []).find(x => x.name === v);
+      if (!lo) return;
+      const apply = () => {
         S.loadout = (lo.spec.models || []).map(m => ({ open: false, ...m, iid: ++S.iid }));
         for (const m of S.loadout) colorFor(m.name);
         renderLoadout(); schedulePlan();
-      }
-      pick.value = '';
+      };
+      if (S.loadout.length) confirmReplaceLoad(lo, apply);
+      else apply();
     });
   }
 }
