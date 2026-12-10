@@ -477,6 +477,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except Exception:
             ps_names = set()
         rows = [_model_row(m, ps_names) for m in tags]
+        env_cap = int((ollama_server_env(state.cfg.ollama_conf)
+                       .get("OLLAMA_CONTEXT_LENGTH") or 0))
         def _ps_row(p):
             size, vram = p.get("size") or 0, p.get("size_vram") or 0
             proc = p.get("processor")
@@ -484,9 +486,27 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 frac = vram / size
                 proc = "GPU" if frac >= 0.999 else "CPU" if frac <= 0.001 else \
                     f"{round(frac*100)}% GPU"
+            # how the runner's allocated num_ctx was resolved:
+            # explicit request > Modelfile param > env cap > 4096 default,
+            # all clamped to the model's native context_length
+            ps_ctx = p.get("context_length") or 0
+            tag, native = "", 0
+            if ps_ctx:
+                try:
+                    a = state.arch(p.get("name") or "")
+                    native = a.get("ctx_native") or 0
+                    mf = a.get("ctx_modelfile") or 0
+                except Exception:
+                    mf = 0
+                if native and ps_ctx == native: tag = "native"
+                elif env_cap and ps_ctx == env_cap: tag = "env"
+                elif mf and ps_ctx == mf: tag = "modelfile"
+                elif ps_ctx == 4096 and not env_cap and not mf: tag = "default"
+                else: tag = "explicit"
             return {"name": p.get("name"), "size_gb": round(size/1024**3, 2),
                     "vram_gb": round(vram/1024**3, 2),
                     "context_length": p.get("context_length"),
+                    "ctx_tag": tag, "ctx_native": native,
                     "processor": proc, "expires_at": p.get("expires_at")}
         return {"models": rows, "ps": [_ps_row(p) for p in ps]}
 

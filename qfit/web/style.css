@@ -161,6 +161,8 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
   animation: bd-pulse-acc 1.5s ease-in-out infinite; }
 @keyframes bd-pulse-red { 50% { border-color: rgba(224,49,79,.18); } }
 @keyframes bd-pulse-acc { 50% { border-color: rgba(94,234,212,.18); } }
+.ctx-tag { font-style: normal; color: var(--dim); font-size: 10px;
+  border-bottom: 1px dotted var(--dim); cursor: help; }
 .dlg-a .danger:hover { color: #ff6b81; }
 .dlg-a .go:hover { color: #8ff5e3; }
 .mcard .mname { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
@@ -307,7 +309,8 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   background: var(--bg3); color: var(--fg);
   border: 1px solid var(--line2); border-radius: 8px;
   padding: 5px 9px; font-family: var(--mono); font-size: 11px;
-  white-space: nowrap; pointer-events: none;
+  white-space: pre-line; pointer-events: none;
+  max-width: 340px;
   box-shadow: 0 6px 18px rgba(0,0,0,.55), inset 0 1px 0 rgba(94,234,212,.12);
 }
 

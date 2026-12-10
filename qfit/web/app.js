@@ -1150,7 +1150,25 @@ function renderLive() {
         ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
         : partialGpu && ram > 0.3
           ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
-      + `<div class="llr" data-tip="allocated num_ctx of this runner — set at load by: 1) explicit num_ctx (verify --ctx, /api/generate options) · 2) Modelfile num_ctx param · 3) OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ' (unset → ollama default 4096)'} · 4) clamped to the model's native context_length"><span>ctx</span><b>${m.context_length ? m.context_length.toLocaleString() : '—'}</b></div>`
+      + (() => {
+        const labels = { native: 'native max', env: 'env cap', modelfile: 'modelfile param',
+                         default: 'ollama default', explicit: 'num_ctx at load' };
+        const lbl = labels[m.ctx_tag];
+        if (!m.context_length) return `<div class="llr"><span>ctx</span><b>—</b></div>`;
+        const how = {
+          native: `clamped to the model's native context_length${m.ctx_native ? ` = ${fmtCtx(m.ctx_native)}` : ''} — the runner asked for more (env${S.ctxCap ? ` ${fmtCtx(S.ctxCap)}` : ''} ≥ native)`,
+          env: `OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ''} — no explicit num_ctx, no Modelfile param`,
+          modelfile: `Modelfile num_ctx parameter — no explicit num_ctx at load`,
+          default: `ollama built-in 4096 — no explicit num_ctx, no Modelfile param, env unset`,
+          explicit: `explicit num_ctx passed at load (verify --ctx / api options) — nothing else applies`,
+        }[m.ctx_tag] || 'origin unknown';
+        const tip = `num_ctx = ${m.context_length.toLocaleString()} — ${lbl}\n` +
+          `${how}\n\nresolution order:\n· explicit num_ctx at load\n· Modelfile num_ctx param\n` +
+          `· OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ' (unset)'}\n` +
+          `· clamp to native context_length`;
+        return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
+          `<i class="ctx-tag" data-tip="${esc(tip)}">(${esc(m.ctx_tag)})</i></b></div>`;
+      })()
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);

@@ -32,7 +32,9 @@ def local_arch(name: str, ollama: OllamaClient,
                tags_entry: dict | None = None,
                models_dir: str = "") -> dict[str, Any]:
     weights_gb = (tags_entry or {}).get("size", 0) / gguf.GiB
-    meta = _meta_from_show(ollama.show(name))
+    show = ollama.show(name)
+    meta = _meta_from_show(show)
+    mf_ctx = re.search(r"(?m)\bnum_ctx\s+(\d+)", show.get("parameters") or "")
     name_only, _, tag = name.partition(":")
     tag = tag or "latest"
     # MoE/PLE? then we need the tensor table from the local blob — some
@@ -58,6 +60,7 @@ def local_arch(name: str, ollama: OllamaClient,
     det = (tags_entry or {}).get("details") or {}
     a["quant"] = det.get("quantization_level") or ""
     a["param_label"] = a["param_label"] or det.get("parameter_size") or ""
+    a["ctx_modelfile"] = int(mf_ctx.group(1)) if mf_ctx else 0
     return a
 
 
