@@ -27,8 +27,9 @@ from pydantic import BaseModel
 from . import __version__, registry, sizing
 from .config import Config, ensure_token
 from .db import DB
-from .hw import Hardware, detect, ollama_server_env
-from .ollama import OllamaClient, model_name_ok, registry_name, base_tag
+from .hw import Gpu, Hardware, detect, ollama_server_env
+from .ollama import (OllamaClient, model_name_ok, registry_name, base_tag,
+                     canon_name)
 from . import resolve, verify as verify_mod
 from .verify import VerifyEvent
 
@@ -93,6 +94,9 @@ class Bus:
             self._subs.remove(q)
 
 
+
+
+
 class State:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -121,9 +125,10 @@ class State:
         return self._tags_cache[1]
 
     def tag_entry(self, name: str) -> dict | None:
-        rn = registry_name(name)
+        want = canon_name(name)
         for m in self.tags():
-            if registry_name(m.get("name") or "") == rn or m.get("model") == name:
+            if (canon_name(m.get("name") or "") == want
+                    or canon_name(m.get("model") or "") == want):
                 return m
         return None
 
@@ -183,10 +188,62 @@ class State:
         reqs = self.reqs(specs)
         env = ollama_server_env(self.cfg.ollama_conf)
         ctx_cap = int(env.get("OLLAMA_CONTEXT_LENGTH") or 0)
-        return sizing.plan(reqs, self.hw(),
+        hw0 = self.hw()
+        hw = Hardware(gpus=[Gpu(**{**g.__dict__}) for g in hw0.gpus],
+                      **{k: v for k, v in hw0.__dict__.items()
+                         if k != "gpus"})
+        resident = self._resident(reqs)
+        self._release_resident(hw, {r.name for r in reqs
+                                    if r.name not in resident})
+        return sizing.plan(reqs, hw,
                            gpu_reserve_gb=self.cfg.gpu_reserve_gb,
                            ram_reserve_gb=self.cfg.ram_reserve_gb,
-                           ctx_cap=ctx_cap)
+                           ctx_cap=ctx_cap, resident=resident)
+
+    def _resident(self, reqs: list[sizing.ModelReq]) -> dict[str, dict]:
+        """reqs whose spec exactly matches a running ollama instance →
+        their real occupancy. A resident runner isn't re-placed by the
+        scheduler; the plan just reports what's measured."""
+        try:
+            ps = self.ollama.ps()
+        except Exception:
+            return {}
+        by_name = {canon_name(p.get("name") or ""): p for p in ps}
+        out = {}
+        for r in reqs:
+            p = by_name.get(canon_name(r.name))
+            if (p and r.offload >= 0.999 and r.parallel == 1
+                    and (p.get("context_length") or 0) == r.ctx):
+                vram = (p.get("size_vram") or 0) / 1024 ** 3
+                out[r.name] = {
+                    "vram_gb": vram,
+                    "ram_gb": max(0.0, (p.get("size") or 0) / 1024 ** 3
+                                  - vram),
+                }
+        return out
+
+    def _release_resident(self, hw: Hardware, names: set[str]) -> None:
+        """Simulation semantics: a model being (re)placed by the plan frees
+        its currently-resident footprint first — otherwise nvidia-smi's
+        used_gb double-counts it and the plan wrongly reports no room.
+        ollama doesn't report the per-GPU split, so release ∝ current
+        usage (same attribution as the live view)."""
+        try:
+            ps = self.ollama.ps()
+        except Exception:
+            return
+        want = {canon_name(n) for n in names}
+        used_tot = sum(g.used_gb for g in hw.gpus)
+        if used_tot <= 0:
+            return
+        for p in ps:
+            if canon_name(p.get("name") or "") not in want:
+                continue
+            vram = (p.get("size_vram") or 0) / (1024 ** 3)
+            ram_part = max(0.0, (p.get("size") or 0) / (1024 ** 3) - vram)
+            for g in hw.gpus:
+                g.used_gb = max(0.0, g.used_gb - vram * g.used_gb / used_tot)
+            hw.ram_used_gb = max(0.0, hw.ram_used_gb - ram_part)
 
     def predicted_vram(self, plan: dict) -> dict[str, dict]:
         """model name → predicted {vram_gb, ram_gb} from a plan result."""

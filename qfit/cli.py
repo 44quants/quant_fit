@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from typing import Optional
 
 import typer
@@ -92,7 +93,10 @@ def models():
         name = m.get("name") or ""
         try:
             a = st.arch(name)
-            arch_s = f"{a['arch']} · {a['layers']}L·kv{a['kv_heads']}·d{a['head_dim']}"
+            attn = a.get("attn_layers") or a["layers"]
+            hyb = f"·{attn}attn" if attn != a["layers"] else ""
+            arch_s = (f"{a['arch']} · {a['layers']}L{hyb}"
+                      f"·kv{a['kv_heads']}·d{a['head_dim']}")
             ctx_s = f"{a['ctx_native']:,}" if a.get('ctx_native') else "?"
         except Exception:
             arch_s, ctx_s = "?", "?"
@@ -100,6 +104,22 @@ def models():
                   (m.get("details") or {}).get("quantization_level", ""),
                   arch_s, ctx_s, "●" if name in ps else "")
     con.print(t)
+
+
+def _until(expires_at: str | None) -> str:
+    if not expires_at:
+        return "?"
+    try:
+        ms = (datetime.fromisoformat(expires_at).timestamp()
+              - time.time()) * 1000
+    except ValueError:
+        return expires_at[:19]
+    if ms > 30 * 864e5:
+        return "∞ kept"
+    if ms <= 0:
+        return "expired"
+    m = round(ms / 6e4)
+    return f"in {m}m" if m < 90 else f"in {m // 60}h"
 
 
 @app.command()
@@ -113,10 +133,17 @@ def ps():
     for c in ("name", "size", "vram", "ctx", "processor", "until"):
         t.add_column(c)
     for p in rows:
-        t.add_row(p["name"], f"{p['size']/1e9:.1f} GB",
-                  f"{p.get('size_vram',0)/1e9:.1f} GB",
+        size, vram = p.get("size") or 0, p.get("size_vram") or 0
+        proc = p.get("processor")
+        if proc is None and size:
+            # ollama ≥0.40 dropped the field — derive from the vram share
+            frac = vram / size
+            proc = ("GPU" if frac >= 0.999 else "CPU" if frac <= 0.001
+                    else f"{round(frac * 100)}% GPU")
+        t.add_row(p["name"], f"{size/1e9:.1f} GB",
+                  f"{vram/1e9:.1f} GB",
                   str(p.get("context_length") or "?"),
-                  p.get("processor") or "?", (p.get("expires_at") or "")[:19])
+                  proc or "?", _until(p.get("expires_at")))
     con.print(t)
 
 

@@ -1,5 +1,6 @@
 """Screenshot driver — headless chromium + selenium.
-Usage: uv run python tests/shot.py [scenario] — writes tests/shots/*.png
+Usage: uv run python tests/shot.py [WxH] [scenario...] — writes tests/shots/*.png
+e.g. `shot.py 840x700 simulate` shoots at a 840px-wide window.
 """
 import json, sys, time, subprocess, urllib.request
 from pathlib import Path
@@ -54,10 +55,14 @@ def drag_to_machine(d, name):
         if name in e.text:
             src = e; break
     assert src, f"no mcard {name}"
-    tgt = d.find_element(By.CSS_SELECTOR, "#machine-svg")
+    # drop on a visible machine node — offsets are from the element center
+    # and .machine itself can be taller than the viewport (silent misdrop)
+    tgt = d.find_element(By.CSS_SELECTOR, ".mch-node")
+    d.execute_script("arguments[0].scrollIntoView({block:'start'});", tgt)
+    time.sleep(0.3)
     ac = ActionChains(d)
     ac.move_to_element(src).pause(0.15).click_and_hold().pause(0.15)
-    ac.move_to_element_with_offset(tgt, 200, 300).pause(0.3).release().perform()
+    ac.move_to_element_with_offset(tgt, 20, 20).pause(0.3).release().perform()
     time.sleep(0.8)
 
 SCENARIOS = {}
@@ -95,19 +100,74 @@ def bigctx(d):
     time.sleep(0.9)
 
 @scenario
+def live(d):
+    d.find_element(By.CSS_SELECTOR, "#btn-live").click()
+    time.sleep(1.5)
+
+@scenario
+def simulate(d):
+    """live → 'simulate this state' → the loadout should show the real,
+    resident models with their measured footprints"""
+    d.find_element(By.CSS_SELECTOR, "#btn-live").click()
+    time.sleep(1.5)
+    d.find_element(By.CSS_SELECTOR, "#btn-capture").click()
+    time.sleep(2.0)
+
+@scenario
+def tucked(d):
+    """collapse the palette strip → machine gets the whole height"""
+    b = d.find_element(By.CSS_SELECTOR, "#pal-shrink")
+    b.click()
+    time.sleep(0.5)
+
+@scenario
+def verifytab(d):
+    d.find_element(By.CSS_SELECTOR, 'a[data-nav="verify"]').click()
+    time.sleep(1.5)
+    # expand the first verification card
+    try:
+        d.find_element(By.CSS_SELECTOR, ".vcard .v-head").click()
+        time.sleep(0.6)
+    except Exception:
+        pass
+
+@scenario
+def drag(d):
+    """drag a palette card onto the machine (tests drop hit-testing)"""
+    drag_to_machine(d, "llama3.1:8b")
+
+@scenario
+def inspect(d):
+    """click a GPU node → btop-style inspector popup"""
+    assert add_model(d, "llama3.1:8b")
+    n = d.find_elements(By.CSS_SELECTOR, ".mch-node")
+    assert n, "no machine nodes"
+    n[0].click()
+    time.sleep(0.7)
+
+@scenario
 def overload(d):
-    for m in ["qwen4-256k", "qwen3.8-256k", "bielik", "llama3.1"]:
+    for m in ["qwen4-1m", "qwen3.8-256k", "bielik", "llama3.1"]:
         assert add_model(d, m), f"no {m}"
 
 if __name__ == "__main__":
-    which = sys.argv[1:] or list(SCENARIOS)
+    # usage: shot.py [WxH] [scenario...] — e.g. shot.py 840x700 simulate
+    args = sys.argv[1:]
+    size = None
+    if args and "x" in args[0] and args[0].split("x")[0].isdigit():
+        w, h = args.pop(0).split("x")
+        size = (int(w), int(h))
+    which = args or list(SCENARIOS)
     d = driver()
     try:
+        if size:
+            d.set_window_size(*size)
+        tag = f"{size[0]}w_" if size else ""
         login(d)
         for w in which:
             SCENARIOS[w](d)
             time.sleep(0.4)
-            shot(d, w)
+            shot(d, tag + w)
             # reset between scenarios
             d.get(BASE + "/"); time.sleep(1.0)
     finally:

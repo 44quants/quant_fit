@@ -610,6 +610,7 @@ function loadoutCard(l, planned) {
     <span class="lm-name" data-tip="${esc(l.name)}${planned ? ' → ' + esc(planned.placement || '') : ''}">${esc(l.name)}</span>
     ${l.ctx_auto ? `<span class="ctx-auto" data-tip="ctx auto-tuned to ${esc(fmtCtx(l.ctx))} (native ${esc(fmtCtx(planned?.ctx_native || 0))}) to fit GPU">⚡</span>` : ''}
     ${l.downloaded === false ? '<span class="chip pull" data-tip="not pulled yet — verify will download it">pull</span>' : ''}
+    ${planned && planned.resident ? '<span class="chip ok" data-tip="already resident in ollama — showing the measured footprint">resident</span>' : ''}
     <span class="lm-total"${planned && planned.count > 1 ? ` data-tip="shared load: ${planned.count} identical instances — one ollama runner, slots summed, weights counted once"` : ''}>${total != null ? fmtSize(total) : '…'}</span>
     <span class="lm-chev">▶</span>
     <span class="lm-x" data-tip="remove">×</span>`;
@@ -746,21 +747,26 @@ function loadoutCard(l, planned) {
   if (planned) {
     const br = H('div', 'lm-break');
     const parts = [['weights', planned.weights_gb - (planned.cpu_weights_gb || 0)],
-                   ['aux', planned.extra_gb || 0], ['kv', planned.kv_gb],
+                   ['aux', planned.aux_gb || planned.extra_gb || 0], ['kv', planned.kv_gb],
                    ['state', planned.state_gb || 0], ['compute', planned.compute_gb],
                    ['cpu-map', planned.cpu_weights_gb || 0]];
+    // a resident model's total is measured, not the predicted anatomy —
+    // scale the parts to it so the bar doesn't overflow
+    const psum = parts.reduce((a, p) => a + p[1], 0);
+    const pscale = planned.resident && psum > planned.total_gb
+      ? planned.total_gb / psum : 1;
     for (const [part, gb] of parts) {
       if (!gb) continue;
       const i = H('i');
-      i.style.width = (100 * gb / planned.total_gb) + '%';
+      i.style.width = (100 * gb * pscale / planned.total_gb) + '%';
       i.style.background = partFill(color, part);
-      i.setAttribute('data-tip', `${part} ${fmtSize(gb)}`);
+      i.setAttribute('data-tip', `${part} ${fmtSize(gb * pscale)}${pscale !== 1 ? ' est.' : ''}`);
       br.appendChild(i);
     }
     body.appendChild(br);
     const leg = H('div', 'lm-legend');
     leg.innerHTML = parts.filter(p => p[1] > 0.01)
-      .map(([p, g]) => `<span>${p} ${fmtSize(g)}</span>`).join('')
+      .map(([p, g]) => `<span>${p} ${fmtSize(g * pscale)}</span>`).join('')
       + `<span style="margin-left:auto;color:${'var(--accent)'}">${esc(planned.placement)}</span>`;
     body.appendChild(leg);
     // where the load actually lands — per-device segment map (same data
@@ -936,7 +942,8 @@ const until = iso => {
 // live model set → editable loadout specs (the "capture into sim" path)
 const liveSpecs = (exclude) => (S.ps || [])
   .filter(m => !exclude || !exclude(m))
-  .map(m => ({ iid: ++S.iid, name: m.name, ctx: 0, kv_type: S.serverKv,
+  .map(m => ({ iid: ++S.iid, name: m.name, ctx: m.context_length || 0,
+    kv_type: S.serverKv,
     offload: 1.0, parallel: 1, size_gb: 0, size_gib: m.size_gb || 0,
     downloaded: true }));
 function enterLive() {
@@ -1547,6 +1554,7 @@ function viewFit(root) {
         <div class="pal-tabs">
           <button data-tab="installed" class="${S.tab === 'installed' ? 'on' : ''}">installed</button>
           <button data-tab="registry" class="${S.tab === 'registry' ? 'on' : ''}">registry</button>
+          <button class="pal-shrink" id="pal-shrink" data-tip="collapse the model list — more room for the machine">▾</button>
         </div>
         <div class="pal-body" id="pal-body"></div>
       </div>
@@ -1562,12 +1570,17 @@ function viewFit(root) {
         <div class="loadout-foot" id="loadout-foot"></div>
       </div>
     </div>`;
-  root.querySelectorAll('.pal-tabs button').forEach(b =>
+  root.querySelectorAll('.pal-tabs button[data-tab]').forEach(b =>
     b.addEventListener('click', () => {
       S.tab = b.dataset.tab;
-      root.querySelectorAll('.pal-tabs button').forEach(x => x.classList.toggle('on', x === b));
+      root.querySelectorAll('.pal-tabs button[data-tab]').forEach(x => x.classList.toggle('on', x === b));
       renderPalette();
     }));
+  $('#pal-shrink').addEventListener('click', () => {
+    const pal = $('.pal');
+    pal.classList.toggle('tucked');
+    $('#pal-shrink').textContent = pal.classList.contains('tucked') ? '▴' : '▾';
+  });
   // dropping anywhere on the stage works too
   renderPalette(); renderLoadout(); renderMachine();
 }

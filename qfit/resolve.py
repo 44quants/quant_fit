@@ -73,10 +73,14 @@ def remote_arch(name: str, tag: str, size_gib: float = 0.0,
             return d
         except (json.JSONDecodeError, OSError):
             pass
-    info = gguf.manifest_layers(name, tag)
-    blob_gb = (info.get("size") or 0) / gguf.GiB
-    extra_gb = (info.get("extra_bytes") or 0) / gguf.GiB
-    meta, _ = gguf.fetch_remote_meta(name, tag)
+    try:
+        info = gguf.manifest_layers(name, tag)
+        blob_gb = (info.get("size") or 0) / gguf.GiB
+        extra_gb = (info.get("extra_bytes") or 0) / gguf.GiB
+        meta, _ = gguf.fetch_remote_meta(name, tag)
+    except Exception as e:
+        raise ValueError(f"{name}:{tag} not resolvable — "
+                         f"{str(e).splitlines()[0][:160]}") from e
     a = gguf.meta_to_arch(meta, size_gib or blob_gb, registry_name(name),
                           extra_gb=extra_gb)
     a["weights_gb"] = size_gib or blob_gb
@@ -104,7 +108,11 @@ def to_req(spec: dict, arch: dict, server_kv: str = "q8_0",
         layers=int(arch.get("layers") or 0),
         attn_layers=int(arch.get("attn_layers") or arch.get("layers") or 0),
         swa_layers=int(arch.get("swa_layers") or 0),
+        kv_attn_layers=int(arch.get("kv_attn_layers") or 0),
+        kv_swa_layers=int(arch.get("kv_swa_layers") or 0),
+        swa_cells=int(arch.get("swa_cells") or 0),
         recurrent_layers=int(arch.get("recurrent_layers") or 0),
+        draft_layers=int(arch.get("draft_layers") or 0),
         ssm_state_gb=float(arch.get("ssm_state_gb") or 0.0),
         kv_heads=int(arch.get("kv_heads") or 0),
         head_dim=int(arch.get("head_dim") or 0),

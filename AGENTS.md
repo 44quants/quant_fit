@@ -102,8 +102,15 @@ CPU offload path ok.
 - Verify hardware etiquette: `qfit verify` queues loads serially and
   unloads after — but it still owns the GPUs while running; don't run
   quant_sieve/quant_flow jobs concurrently.
-- Selenium harness: `uv run python tests/shot.py [scenario...]` →
-  `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
+- Selenium harness: `uv run python tests/shot.py [WxH] [scenario...]`
+  → `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
+  `WxH` sets the window size (e.g. `840x650`); scenarios incl.
+  simulate/live/tucked/verifytab/one/multi/bigctx/overload/empty.
+- Responsive layout: ≤1120px = palette strip on top + stage/loadout
+  side-by-side (`▾` shrink button tucks the palette); ≤720px = single
+  scroll column. Base `.pal-shrink{display:none}` must stay BEFORE the
+  media queries (source-order override). Palette cap uses
+  `min(px, Nvh)` so short windows don't get squeezed.
 - `node --check qfit/web/*.js` for JS syntax.
 - Split packing keeps `SCHED_MIN_HEADROOM_GIB` (0.45) per GPU and only
   spreads over slots that can hold a compute copy (`_spread_usable`) —
@@ -129,3 +136,15 @@ CPU offload path ok.
 - Hw simulation: `sizing.plan()` is pure — feed a synthetic `Hardware`
   (Gpu n/vram/used, ram_*) to test 1/4-GPU/8GB rigs; verified sane
   placements + honest over-capacity verdicts.
+- Simulate vs resident: `plan_for` matches each spec against `/api/ps`
+  via `canon_name` (bare names get `:latest`). Same ctx + offload=1 +
+  parallel=1 → the model keeps its MEASURED footprint (ps size_vram
+  carved out of `system_gb` into 'resident' segments, ∝ GPU usage);
+  different ctx → `_release_resident` frees its bytes ∝ used, then the
+  packer re-places it. Names never in ps stay inside `system_gb`.
+- Hybrid/interval archs (qwen35 w/o recurrent_layers list): detected
+  via `full_attention_interval` + `ssm.*` keys → `kv_attn_layers`;
+  ctx² compute scaled by the attn-layer share; MTP draft KV is f16
+  regardless of KV_CACHE_TYPE (lands in `aux_gb`).
+- ollama ≥0.40 dropped `processor` from /api/ps — derive it from the
+  size_vram/size fraction (cli.py `ps`, verify `actual.processor`).

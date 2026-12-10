@@ -169,5 +169,12 @@ def base_tag(name: str) -> tuple[str, str]:
     return name, "latest"
 
 
+def canon_name(name: str) -> str:
+    """Canonical 'base:tag' — a bare 'tinyllama' means 'tinyllama:latest'.
+    For matching spec names against ollama's fully-tagged ones."""
+    b, t = base_tag(name)
+    return f"{registry_name(b)}:{t}"
+
+
 def same_weights(a: str, b: str) -> bool:
     return registry_name(a) == registry_name(b)

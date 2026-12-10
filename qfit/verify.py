@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .hw import detect_gpus
-from .ollama import OllamaClient, registry_name
+from .ollama import OllamaClient, canon_name
 from .sizing import ModelReq, total_gb, kv_cache_gb, device_compute_gb
 
 
@@ -67,17 +67,24 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
     last_ram = _ollama_rss_gb()
     ev(VerifyEvent("phase", msg="baseline snapshot",
                    data={"gpu_used": base_gpu, "rss_gb": last_ram}))
-    pre_ps = {m["name"]: m for m in ollama.ps()}
+    pre_ps = {canon_name(m["name"]): m for m in ollama.ps()}
 
     loaded: list[str] = []
     for m in models:
         name = m.name
+        cname = canon_name(name)
         rec: dict[str, Any] = {"name": name, "ctx": m.ctx,
                                "kv_type": m.kv_type,
                                "predicted": predictions.get(name, {})}
         did_load = False
         try:
-            if name not in pre_ps:
+            resident = pre_ps.get(cname)
+            # a resident runner only counts if it was loaded with the
+            # same ctx — measuring the wrong instance lies about the fit
+            if resident is not None and \
+                    (resident.get("context_length") or 0) == m.ctx:
+                pass
+            else:
                 if not m.downloaded:
                     if not pull_missing:
                         rec["error"] = "model not pulled"
@@ -106,8 +113,8 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
                 loaded.append(name)
                 did_load = True
 
-            ps = {p["name"]: p for p in ollama.ps()}
-            psr = ps.get(name) or ps.get(registry_name(name))
+            ps = {canon_name(p["name"]): p for p in ollama.ps()}
+            psr = ps.get(cname)
             gpu_now = _gpu_used()
             delta = {i: round(gpu_now.get(i, 0) - base_gpu.get(i, 0), 2)
                      for i in gpu_now}

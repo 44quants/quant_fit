@@ -32,6 +32,7 @@ _WANT_SUFFIXES = (
     "rope.dimension_count", "rope.dimension_sections",
     "ssm.conv_kernel", "ssm.group_count", "ssm.inner_size",
     "ssm.state_size", "ssm.time_step_rank",
+    "attention.shared_kv_layers", "nextn_predict_layers",
     "feed_forward_length", "vocab_size",
     "expert_count", "expert_used_count",
     "general.architecture", "general.parameter_count",
@@ -354,21 +355,40 @@ def meta_to_arch(meta: dict[str, Any], weights_gb: float,
     # layer classification — recurrent (SSM), sliding-window, full attention
     rec = k("attention.recurrent_layers")
     swa_pat = k("attention.sliding_window_pattern")
-    recurrent = 0
+    fai = _num(k("full_attention_interval"))
     if isinstance(rec, list):
         recurrent = sum(1 for x in rec if x)
-        attn_total = layers - recurrent
+    elif fai and _num(k("ssm.inner_size")):
+        # qwen35-style hybrid export without the recurrent_layers bool
+        # list — every `interval`-th layer is full attention, the rest
+        # are gated-deltanet/SSM (verified: 65 layers, interval 4 →
+        # llama.cpp allocates KV for exactly 16)
+        recurrent = max(0, layers - layers // fai)
     else:
-        attn_total = layers
+        recurrent = 0
+    attn_total = layers - recurrent
     swa_layers = 0
     if isinstance(swa_pat, list):
         # gemma-style: bool per layer — True means sliding
         swa_layers = sum(1 for x in swa_pat if x)
     elif _num(k("attention.sliding_window")):
-        interval = _num(k("full_attention_interval")) or 6
+        interval = fai or 6
         full_count = max(1, attn_total // interval)
         swa_layers = max(0, attn_total - full_count)
     attn_layers = max(0, attn_total - swa_layers)
+
+    # shared-KV archs (gemma4): only layers at index ≥ shared_kv_layers
+    # own a KV buffer — earlier layers of the same type delegate to them
+    # (verified: 35 layers, shared=20 → 3 full + 12 SWA KV holders; the
+    # SWA cache then allocates 5×window cells per holder)
+    shared = _num(k("attention.shared_kv_layers"))
+    kv_attn_layers, kv_swa_layers, swa_cells = attn_layers, swa_layers, 0
+    if shared and isinstance(swa_pat, list):
+        kv_attn_layers = sum(1 for i in range(shared, len(swa_pat))
+                             if not swa_pat[i])
+        kv_swa_layers = sum(1 for i in range(shared, len(swa_pat))
+                            if swa_pat[i])
+        swa_cells = 5 * _num(k("attention.sliding_window"))
 
     inner = _num(k("ssm.inner_size"))
     state = _num(k("ssm.state_size"))
@@ -390,6 +410,10 @@ def meta_to_arch(meta: dict[str, Any], weights_gb: float,
         "layers": layers,
         "attn_layers": attn_layers,
         "swa_layers": swa_layers,
+        "kv_attn_layers": kv_attn_layers,
+        "kv_swa_layers": kv_swa_layers,
+        "swa_cells": swa_cells,
+        "draft_layers": _num(k("nextn_predict_layers")),
         "recurrent_layers": recurrent,
         "ssm_state_gb": ssm_gb,
         "kv_heads": kv_heads,
