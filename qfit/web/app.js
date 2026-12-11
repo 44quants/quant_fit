@@ -189,7 +189,7 @@ function showAbout() {
   ov.innerHTML = `<div class="dlg about">
     <img src="/logo.svg" alt="">
     <div class="ab-t">QuantFit</div>
-    <div class="ab-s">Local Models Sizing</div>
+    <div class="ab-s">Local Models Sizing &amp; Monitoring</div>
     <div class="ab-c">© 44quants</div>
     <div class="dlg-a"><button>close</button></div>
   </div>`;
