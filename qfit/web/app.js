@@ -1177,7 +1177,8 @@ const liveSpecs = (exclude) => (S.ps || [])
     downloaded: true }));
 function enterLive() {
   S.live = true;
-  $('#btn-live')?.classList.add('on');
+  const lb = $('#btn-live');
+  if (lb) { lb.classList.add('on'); lb.dataset.tip = 'live — real ollama state; click to simulate'; }
   renderPalette();
   (async () => {
     await Promise.all([loadHw(), loadModels()]).catch(() => {});
@@ -1194,7 +1195,8 @@ function enterLive() {
 function exitLive(specs) {
   if (!S.live) return;
   S.live = false;
-  $('#btn-live')?.classList.remove('on');
+  const lb = $('#btn-live');
+  if (lb) { lb.classList.remove('on'); lb.dataset.tip = 'show the real ollama state — read only'; }
   clearInterval(S.liveTimer); S.liveTimer = 0;
   S.liveCpuMap = {};
   if (specs) { S.loadout = specs; for (const l of specs) colorFor(l.name); }
@@ -1939,6 +1941,7 @@ async function boot() {
   window.addEventListener('hashchange', route);
   connectSse();
   route();
+  enterLive();   // live is the default — the board shows the real ollama state
   // refresh hardware + residency every so often
   setInterval(async () => {
     try { await loadHw(); await loadModels(); } catch (e) {}

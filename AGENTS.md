@@ -117,6 +117,12 @@ CPU offload path ok.
   → `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
   `WxH` sets the window size (e.g. `840x650`); scenarios incl.
   simulate/live/tucked/verifytab/one/multi/bigctx/overload/empty.
+- **Live is the DEFAULT mode** — `boot()` calls `enterLive()` after
+  `route()`, so the board opens on the real ollama state; clicking a
+  palette card offers a REAL load (confirm dialog), not a sim add.
+  Sim-mode shot.py scenarios call `sim_mode(d)` first (clicks
+  `#btn-live` off via the `QFIT.live` flag); `simulate` just hits
+  `#btn-capture`.
 - Responsive layout: ≤1120px = palette strip on top + stage/loadout
   side-by-side (`▾` shrink button tucks the palette); ≤720px = single
   scroll column. Base `.pal-shrink{display:none}` must stay BEFORE the

@@ -71,21 +71,30 @@ def scenario(fn):
     SCENARIOS[fn.__name__] = fn
     return fn
 
+def sim_mode(d):
+    """leave live (the default mode) → plain simulation canvas"""
+    if d.execute_script("return !!(window.QFIT && QFIT.live)"):
+        d.find_element(By.CSS_SELECTOR, "#btn-live").click()
+        time.sleep(0.6)
+
 @scenario
 def empty(d):
     pass
 
 @scenario
 def one(d):
+    sim_mode(d)
     assert add_model(d, "llama3.1:8b"), "llama card not found"
 
 @scenario
 def multi(d):
+    sim_mode(d)
     for m in ["llama3.1:8b", "gemma4:e2b", "bielik"]:
         assert add_model(d, m), f"no {m}"
 
 @scenario
 def bigctx(d):
+    sim_mode(d)
     assert add_model(d, "llama3.1:8b")
     # open the card and crank ctx via JS (native = 131072)
     d.execute_script("""
@@ -101,15 +110,13 @@ def bigctx(d):
 
 @scenario
 def live(d):
-    d.find_element(By.CSS_SELECTOR, "#btn-live").click()
+    """live is the default mode — just let the live data settle"""
     time.sleep(1.5)
 
 @scenario
 def simulate(d):
-    """live → 'simulate this state' → the loadout should show the real,
+    """'simulate this state' → the loadout should show the real,
     resident models with their measured footprints"""
-    d.find_element(By.CSS_SELECTOR, "#btn-live").click()
-    time.sleep(1.5)
     d.find_element(By.CSS_SELECTOR, "#btn-capture").click()
     time.sleep(2.0)
 
@@ -134,11 +141,13 @@ def verifytab(d):
 @scenario
 def drag(d):
     """drag a palette card onto the machine (tests drop hit-testing)"""
+    sim_mode(d)
     drag_to_machine(d, "llama3.1:8b")
 
 @scenario
 def inspect(d):
     """click a GPU node → btop-style inspector popup"""
+    sim_mode(d)
     assert add_model(d, "llama3.1:8b")
     n = d.find_elements(By.CSS_SELECTOR, ".mch-node")
     assert n, "no machine nodes"
@@ -147,6 +156,7 @@ def inspect(d):
 
 @scenario
 def overload(d):
+    sim_mode(d)
     for m in ["qwen4-1m", "qwen3.8-256k", "bielik", "llama3.1"]:
         assert add_model(d, m), f"no {m}"
 
