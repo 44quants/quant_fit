@@ -256,6 +256,7 @@ function _mkTip() {
 }
 function tip(text, ev) {
   const el = _mkTip();
+  el.classList.remove('rich');
   if (!text) { el.classList.add('hidden'); return; }
   el.textContent = text; el.classList.remove('hidden');
   if (ev) {
@@ -265,19 +266,38 @@ function tip(text, ev) {
 }
 function tipAnchor(anchor) {
   const el = _mkTip();
+  el.classList.remove('rich');
   el.textContent = anchor.dataset.tip; el.classList.remove('hidden');
   const r = anchor.getBoundingClientRect(), w = el.offsetWidth;
   el.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + 'px';
   const above = r.top - el.offsetHeight - 7;
   el.style.top = (above > 4 ? above : r.bottom + 7) + 'px';
 }
+// rich tooltip — structured html from NP_TIPS; data-tipc overrides the title
+// with the row's live context (e.g. "llama3.1:8b · kv — 0.5 GiB")
+function tipRich(anchor) {
+  const T = NP_TIPS[anchor.dataset.tipid];
+  if (!T) return;
+  const el = _mkTip();
+  el.classList.add('rich');
+  el.innerHTML = `<div class="tt-t">${anchor.dataset.tipc ? esc(anchor.dataset.tipc) : T.t}</div>`
+    + (T.b ? `<div class="tt-b">${T.b}</div>` : '')
+    + (T.s ? `<div class="tt-s">${T.s}</div>` : '');
+  el.classList.remove('hidden');
+  const r = anchor.getBoundingClientRect(), w = el.offsetWidth;
+  el.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + 'px';
+  const above = r.top - el.offsetHeight - 7;
+  el.style.top = Math.min(above > 4 ? above : r.bottom + 7, innerHeight - el.offsetHeight - 6) + 'px';
+}
 document.addEventListener('mouseover', e => {
+  const rich = e.target.closest?.('[data-tipid]');
+  if (rich) return tipRich(rich);
   const t = e.target.closest?.('[data-tip]');
   if (t) tipAnchor(t);
   else if (e.target.id !== 'tip') _mkTip().classList.add('hidden');
 });
 document.addEventListener('mouseout', e => {
-  if (e.target.closest?.('[data-tip]')) _mkTip().classList.add('hidden');
+  if (e.target.closest?.('[data-tip],[data-tipid]')) _mkTip().classList.add('hidden');
 });
 document.addEventListener('scroll', () => _mkTip().classList.add('hidden'), true);
 let _vgridRz = null;
@@ -1461,17 +1481,18 @@ const abar = (f, w = 20) => {
   f = Math.max(0, Math.min(1, f));
   return '█'.repeat(Math.round(f * w)).padEnd(w, '░');
 };
-const npRow = (k, v, cls = '') =>
-  `<div class="np-row"><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
+const npRow = (k, v, cls = '', tip) =>
+  `<div class="np-row"${tip ? ` data-tipid="${tip}"` : ''}><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
 // metered row: bar hugs the label (fixed column) so bars across rows line up
-const npMeter = (k, frac, text, cls = '') =>
-  `<div class="np-row"><span class="k">${k}</span><span class="nb">${abar(frac)}</span><i></i><b class="${cls}">${text}</b></div>`;
+const npMeter = (k, frac, text, cls = '', tip) =>
+  `<div class="np-row"${tip ? ` data-tipid="${tip}"` : ''}><span class="k">${k}</span><span class="nb">${abar(frac)}</span><i></i><b class="${cls}">${text}</b></div>`;
 const npSeg = (name, part, gb, cap, cont = false) => {
   const label = cont ? '' : (name ? dispName(name) : part);
   const pt = cont
     ? `<span style="color:${colorFor(name)}">└─</span> ${esc(part)}`
     : esc(name ? part : '');
-  return `<div class="np-seg"${name ? ` data-tip="${esc(name)} · ${esc(part)} — ${fmtSize(gb)}"` : ''}><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
+  const tipc = `${name ? name + ' · ' : ''}${part} — ${fmtSize(gb)}`;
+  return `<div class="np-seg" data-tipid="seg.${esc(part)}" data-tipc="${esc(tipc)}"><span class="nm" style="color:${name ? colorFor(name) : 'var(--dim)'}">${esc(label)}</span>`
     + `<span class="pt">${pt}</span><span class="nb">${abar(gb / Math.max(1, cap), 12)}</span>`
     + `<span class="gb">${fmtSize(gb)}</span></div>`;
 };
@@ -1489,6 +1510,202 @@ const npSegs = (segs, cap) => {
   ).join('');
 };
 
+// rich tooltips for the node inspector — {t: title, b: body html,
+// s: '▸ sizing' footer}. ollama.* wording follows `ollama serve --help`
+// (v0.40.21); everything framed for model sizing, not encyclopedically.
+const NP_TIPS = {
+  // -------------------------------------------------- gpu
+  'gpu.bus': { t: 'pci bus id',
+    b: `the card's physical slot address. ollama plans by <b>index</b>
+        (GPU 0, 1, …) in nvidia-smi order — the bus id just maps index →
+        physical card.` },
+  'gpu.vram': { t: 'vram · used / capacity',
+    b: `bytes held on this card — <b>measured</b> in live mode (nvidia-smi
+        per-process), <b>predicted</b> while simulating.`,
+    s: `a model lands where weights + kv + compute ≤ free — this bar is
+        the packing currency.` },
+  'gpu.util': { t: 'SM compute utilisation',
+    b: `how busy the shaders are <i>right now</i>. 0% ≠ empty — a model
+        can hold 20 GiB and idle at 0% between prompts.`,
+    s: `fit is decided by VRAM, not util — a busy GPU can still host a
+        small model.` },
+  'gpu.live': { t: 'nvidia-smi ground truth',
+    b: `real used / free bytes on the card — includes the desktop,
+        browsers and other apps, not just ollama.`,
+    s: `the planner carves that non-runner share out as 'sys' before
+        packing.` },
+  'gpu.resident': { t: 'resident share · this GPU',
+    b: `<b>≈</b> = this card's attributed slice of the model — ollama
+        reports one size_vram per model, not per GPU; the split comes
+        from measured per-process runner bytes.` },
+  'sec.layout': { t: 'layout segments',
+    b: `one row per block a model owns here — <b>live</b>: attributed
+        from nvidia-smi runner bytes; <b>simulating</b>: where the
+        planner would place it.` },
+  'sec.resident': { t: 'resident now · ollama ps',
+    b: `models actually loaded, split per GPU — <b>≈</b> is the
+        attributed share; the dim suffix is the model's whole-VRAM
+        total.` },
+  // -------------------------------------------------- segment parts
+  'seg.weights': { t: 'weights',
+    b: `model weight bytes on this device — the bulk of any fit; every
+        decode step streams them once at memory bandwidth.` },
+  'seg.kv': { t: 'kv cache',
+    b: `attention cache for the loaded ctx — grows <b>linearly</b> with
+        num_ctx; quantize it via 'kv cache' on the store popup.`,
+    s: `the part a ctx rung or q8_0 / q4_0 actually shrinks.` },
+  'seg.compute': { t: 'compute buffers',
+    b: `llama.cpp scratch space — grows superlinearly (~ctx²) and
+        dominates past ~64k; every GPU in a split holds its own copy.` },
+  'seg.aux': { t: 'auxiliary blobs',
+    b: `mmproj (vision / audio) or MTP draft heads — load eagerly on the
+        roomiest GPU and get their own small compute buffers.` },
+  'seg.state': { t: 'ssm state',
+    b: `fixed recurrent state of hybrid archs — constant size, does
+        <b>not</b> scale with ctx.` },
+  'seg.host': { t: 'host share',
+    b: `host-side compute buffers plus the cpu-mapped stub the runner
+        keeps in RAM.` },
+  'seg.experts': { t: 'cpu-mapped tables',
+    b: `PLE / expert side-tables held in host RAM by design — mmap'd and
+        lazy-paged; compute still runs 100% on GPU.` },
+  'seg.cpu-map': { t: 'cpu-mapped weights',
+    b: `weight tables mmap'd in host RAM — resident pages grow lazily;
+        NOT layer offload.` },
+  'seg.system': { t: 'system bytes',
+    b: `memory QuantFit doesn't own — desktop, other apps, unmapped
+        runner residue.` },
+  'seg.resident': { t: 'resident · measured',
+    b: `bytes this model actually holds right now — carved out of
+        'system' from live nvidia-smi / ollama ps.` },
+  // -------------------------------------------------- ram
+  'ram.used': { t: 'system ram · used / total',
+    b: `host memory. Cpu-served layers, cpu-mapped weight tables and the
+        OS itself all land here.`,
+    s: `when VRAM runs out the remainder spills here — it fits, but at
+        RAM bandwidth.` },
+  'ram.live': { t: 'proc ground truth',
+    b: `resident pages from /proc — the llama-server runners plus
+        everything else this machine runs.` },
+  'ram.reserve': { t: 'os headroom',
+    b: `slice the planner never spends — stays free for the OS and
+        desktop so a 'fits' verdict doesn't stall the machine.` },
+  'cpu.cpuserved': { t: 'cpu-served layers',
+    b: `layers executing on the CPU at RAM bandwidth — decode collapses
+        to single-digit tokens/s on most rigs.`,
+    s: `a partial split beats full CPU; lowering ctx only shrinks the
+        cache, not the weights — offload less or pick a smaller quant.` },
+  'sec.cpumap': { t: 'cpu-mapped tensors',
+    b: `weight tables ollama keeps in host RAM even at '100% GPU' —
+        PLE / expert side-tables, mmap'd and lazy-paged by design.` },
+  // -------------------------------------------------- cpu
+  'cpu.silicon': { t: 'cores · threads',
+    b: `physical / logical CPUs. GPU-resident models barely touch them;
+        cpu-served layers want cores AND memory bandwidth — bandwidth
+        gives first.` },
+  'cpu.load': { t: 'cpu utilisation',
+    b: `instantaneous % busy — pinned near 100% while a cpu-served model
+        decodes, near-idle when everything sits on GPU.` },
+  'cpu.loadavg': { t: 'load average · 1 / 5 / 15 min',
+    b: `runnable + waiting threads, averaged. Above the thread count =
+        work queues; a 15-min line climbing during inference means
+        oversubscription.` },
+  'cpu.kernel': { t: 'os kernel',
+    b: `the kernel hosting ollama — it lazy-pages the mmap'd weight
+        tables and decides how much of them stays resident.` },
+  'cpu.clock': { t: 'nominal clock',
+    b: `name-plate frequency parsed from the cpu model string.`,
+    s: `decode is memory-bound — GB/s beats GHz.` },
+  // -------------------------------------------------- model store
+  'disk.used': { t: 'store disk · used / total',
+    b: `the filesystem under the ollama blob store — every pulled layer
+        and manifest lands here.` },
+  'disk.free': { t: 'space left for pulls',
+    b: `pulls fail hard when short — a model needs ≥ its blob size; a
+        35B at q4 is ~20 GiB before any ctx.` },
+  'disk.models': { t: 'installed models',
+    b: `tags sitting in the store — Σ is what 'ollama list' claims on
+        disk (weights + projectors; not runtime memory).` },
+  'disk.pull': { t: 'pull in flight',
+    b: `layer download progress — mirrored in the palette; nothing to
+        size until it lands.` },
+  'sec.runtime': { t: 'ollama runtime config',
+    b: `the environment the server was started with, parsed from
+        <code>OLLAMA_CONF</code> — defaults shown when unset. These
+        knobs decide kv size, ctx caps and GPU spread.` },
+  'ollama.host': { t: 'OLLAMA_HOST',
+    b: `IP:port the server binds (default 127.0.0.1:11434) — QuantFit
+        talks to this endpoint.`,
+    s: `anything but localhost shares your models with the network.` },
+  'ollama.kv': { t: 'OLLAMA_KV_CACHE_TYPE',
+    b: `element size of the attention KV cache — the memory that grows
+        with every ctx token:<ul>
+        <li><b>f16</b> — 2 B/elem, full quality (default)</li>
+        <li><b>q8_0</b> — ~1.06 B/elem, tiny quality cost</li>
+        <li><b>q4_0</b> — ~0.56 B/elem, cheapest</li></ul>`,
+    s: `the biggest lever for long-ctx fits — past ~64k, kv dwarfs
+        weights.` },
+  'ollama.fa': { t: 'OLLAMA_FLASH_ATTENTION',
+    b: `fused attention kernel — less KV-bandwidth traffic and required
+        for KV-cache quantization on most archs.`,
+    s: `on = cheaper long contexts; some archs quietly fall back when
+        it's off.` },
+  'ollama.ctx': { t: 'OLLAMA_CONTEXT_LENGTH',
+    b: `server-wide num_ctx — every model loads at ≤ this unless a
+        smaller ctx is requested (unset → 4k / 32k / 256k by VRAM).`,
+    s: `kv grows linearly and compute ~quadratically with ctx — a
+        1m-ctx model can bust on cache, not weights.` },
+  'ollama.parallel': { t: 'OLLAMA_NUM_PARALLEL',
+    b: `requests one runner serves concurrently — each slot gets its own
+        KV slice (0 = backend default).`,
+    s: `parallel N × ctx C ≈ N·C of cache — size for both.` },
+  'ollama.maxloaded': { t: 'OLLAMA_MAX_LOADED_MODELS',
+    b: `models kept resident at once (per GPU); extra loads evict the
+        coldest runner.`,
+    s: `more slots = more runners slicing the same VRAM.` },
+  'ollama.maxqueue': { t: 'OLLAMA_MAX_QUEUE',
+    b: `requests queued while runners are busy before ollama rejects
+        them.`,
+    s: `queueing is free — it's the parallel slots that cost VRAM.` },
+  'ollama.keepalive': { t: 'OLLAMA_KEEP_ALIVE',
+    b: `how long a runner stays loaded after its last request (default
+        5m; -1 = forever). the 'until' line on live rows is this
+        countdown.`,
+    s: `a long keep_alive keeps VRAM claimed — 'free' space that isn't.` },
+  'ollama.spread': { t: 'OLLAMA_SCHED_SPREAD',
+    b: `always schedule models across ALL GPUs instead of packing the
+        roomiest one.`,
+    s: `on = big models split ∝ free VRAM; off = prefer single-card
+        fits.` },
+  'ollama.env': { t: 'ollama env var',
+    b: `passed straight through from <code>OLLAMA_CONF</code> — not one
+        of the sizing-critical vars above.`,
+    s: `see <code>ollama serve --help</code> for the full catalog.` },
+  // -------------------------------------------------- psu
+  'psu.accel': { t: 'accelerator rail',
+    b: `the GPUs this PSU feeds — each can pull ~350 W under load, and a
+        split model draws on all of them at once.` },
+  'psu.host': { t: 'host rail',
+    b: `the cpu this PSU feeds — the silicon behind cpu-served layers
+        and cpu-mapped tables.` },
+  'psu.draw': { t: 'estimated peak draw',
+    b: `rough n × 350 W (gpus) + ~175 W (host) — no power sensor on this
+        rig (nvidia-smi power n/a), so it's a planning guess, not a
+        measurement.` },
+  'sec.leds': { t: 'status leds',
+    b: `three switches that change sizing outcomes — the attention
+        kernel, multi-GPU scheduling, and the daemon itself.` },
+  'psu.ollama': { t: 'daemon heartbeat',
+    b: `version + reachability of the ollama server.`,
+    s: `DOWN = nothing on this board loads or verifies.` },
+  'sec.verdict': { t: 'fit verdict',
+    b: `the current loadout's own words — placement plus warnings in
+        one line.` },
+  'psu.fit': { t: 'the fit',
+    b: `verdict of the plan you're simulating — 'no loadout' while live
+        or empty.` },
+};
+
 function nodePopContent(sel) {
   const hw = S.hw, env = hw.ollama_env || {};
   const slot = k => curSlots().find(s => s.kind === k);
@@ -1502,15 +1719,15 @@ function nodePopContent(sel) {
     const used = s ? s.used_gb + s.system_gb : hwg.used_gb || 0;
     const cap = s ? s.capacity_gb : hwg.vram_gb || 0;
     out.title = `GPU ${i} · ${esc(hwg.name || 'gpu')}`;
-    out.body = npRow('bus', esc(hwg.bus_id || '—'), 'dim')
-      + npMeter('vram', used / Math.max(1, cap), `${fmtSize(used)} / ${fmtSize(cap)}`)
+    out.body = npRow('bus', esc(hwg.bus_id || '—'), 'dim', 'gpu.bus')
+      + npMeter('vram', used / Math.max(1, cap), `${fmtSize(used)} / ${fmtSize(cap)}`, '', 'gpu.vram')
       + (hwg.util_pct != null
-          ? npMeter('util', hwg.util_pct / 100, `${hwg.util_pct.toFixed(0)}% <span class="dim">SM compute</span>`)
+          ? npMeter('util', hwg.util_pct / 100, `${hwg.util_pct.toFixed(0)}% <span class="dim">SM compute</span>`, '', 'gpu.util')
           : '')
-      + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtSize(hwg.used_gb)} used · ${fmtSize(hwg.free_gb)} free`, 'dim');
+      + npRow('live', `<span class="dim">nvidia-smi →</span> ${fmtSize(hwg.used_gb)} used · ${fmtSize(hwg.free_gb)} free`, 'dim', 'gpu.live');
     const segs = (s?.segments || []);
     if (segs.length) {
-      out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
+      out.body += `<div class="np-sec" data-tipid="sec.layout">▸ ${layoutLbl}</div>`;
       out.body += npSegs(segs, cap);
     }
     const res = (S.ps || []);
@@ -1519,97 +1736,97 @@ function nodePopContent(sel) {
                                    : (m.vram_gb || 0) * gpuWeight(i);
       const tot = psMeasuredVram(m) ?? m.vram_gb;
       return share < 0.01 ? '' : npRow(esc(dispName(m.name)),
-        `≈${fmtSize(share)} <span class="dim">· ${fmtSize(tot || 0)} vram total</span>`);
+        `≈${fmtSize(share)} <span class="dim">· ${fmtSize(tot || 0)} vram total</span>`, '', 'gpu.resident');
     }).join('');
     if (resRows)
-      out.body += `<div class="np-sec">▸ resident now (ollama ps)</div>` + resRows;
+      out.body += `<div class="np-sec" data-tipid="sec.resident">▸ resident now (ollama ps)</div>` + resRows;
   } else if (sel.kind === 'ram') {
     const s = slot('ram');
     const cap = s ? s.capacity_gb : hw.ram_total_gb;
     const used = s ? s.used_gb + s.system_gb : hw.ram_used_gb;
     out.title = 'SYSTEM RAM';
-    out.body = npMeter('ram', used / Math.max(1, cap), `${fmtSize(used)} / ${fmtSize(cap)}`)
-      + npRow('live', `<span class="dim">proc →</span> ${fmtSize(hw.ram_used_gb)} used`, 'dim')
-      + npRow('reserve', fmtSize(hw.reserve?.ram_gb || 0), 'dim');
+    out.body = npMeter('ram', used / Math.max(1, cap), `${fmtSize(used)} / ${fmtSize(cap)}`, '', 'ram.used')
+      + npRow('live', `<span class="dim">proc →</span> ${fmtSize(hw.ram_used_gb)} used`, 'dim', 'ram.live')
+      + npRow('reserve', fmtSize(hw.reserve?.ram_gb || 0), 'dim', 'ram.reserve');
     const segs = s?.segments || [];
     if (segs.length) {
-      out.body += `<div class="np-sec">▸ ${layoutLbl}</div>`;
+      out.body += `<div class="np-sec" data-tipid="sec.layout">▸ ${layoutLbl}</div>`;
       out.body += npSegs([{ model: '', part: 'system', gb: s.system_gb },
         ...segs.filter(sg => sg.gb > 0.05)], cap);
     }
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
     if (off.length)
-      out.body += `<div class="np-sec">▸ cpu-served</div>`
-        + off.map(m => npRow(esc(dispName(m.name)), esc(m.placement), 'warn')).join('');
+      out.body += `<div class="np-sec" data-tipid="cpu.cpuserved">▸ cpu-served</div>`
+        + off.map(m => npRow(esc(dispName(m.name)), esc(m.placement), 'warn', 'cpu.cpuserved')).join('');
   } else if (sel.kind === 'cpu') {
     out.title = `CPU · ${esc((hw.cpu_name || 'processor').replace(/\(R\)|\(TM\)/g, ''))}`;
     const cp = hw.cpu_pct || 0;
-    out.body = npRow('silicon', `${hw.cpu_cores || '?'} cores · ${hw.cpu_threads || '?'} threads`)
+    out.body = npRow('silicon', `${hw.cpu_cores || '?'} cores · ${hw.cpu_threads || '?'} threads`, '', 'cpu.silicon')
       + npMeter('load', cp / 100, `${cp.toFixed(0)}%`,
-          cp > 85 ? 'bad' : cp > 60 ? 'warn' : 'ok')
-      + npRow('loadavg', `${(hw.load1 ?? 0).toFixed(2)} · ${(hw.load5 ?? 0).toFixed(2)} · ${(hw.load15 ?? 0).toFixed(2)}`, 'dim')
-      + npRow('kernel', esc(hw.os_name || ''), 'dim')
-      + npRow('clock', esc((hw.cpu_name || '').match(/@\s*[\d.]+GHz/)?.[0]?.replace('@', '').trim() || '—'));
+          cp > 85 ? 'bad' : cp > 60 ? 'warn' : 'ok', 'cpu.load')
+      + npRow('loadavg', `${(hw.load1 ?? 0).toFixed(2)} · ${(hw.load5 ?? 0).toFixed(2)} · ${(hw.load15 ?? 0).toFixed(2)}`, 'dim', 'cpu.loadavg')
+      + npRow('kernel', esc(hw.os_name || ''), 'dim', 'cpu.kernel')
+      + npRow('clock', esc((hw.cpu_name || '').match(/@\s*[\d.]+GHz/)?.[0]?.replace('@', '').trim() || '—'), '', 'cpu.clock');
     const off = (S.plan?.models || []).filter(m => /cpu/.test(m.placement || ''));
     if (off.length) {
-      out.body += `<div class="np-sec">▸ cpu-served</div>`
-        + off.map(m => npRow(esc(dispName(m.name)), esc(m.placement), 'warn')).join('');
+      out.body += `<div class="np-sec" data-tipid="cpu.cpuserved">▸ cpu-served</div>`
+        + off.map(m => npRow(esc(dispName(m.name)), esc(m.placement), 'warn', 'cpu.cpuserved')).join('');
     }
     const ramSegs = (slot('ram')?.segments || []).filter(sg => /host|experts|cpu-map/.test(sg.part));
     if (ramSegs.length) {
-      out.body += `<div class="np-sec">▸ cpu-mapped tensors</div>`;
+      out.body += `<div class="np-sec" data-tipid="sec.cpumap">▸ cpu-mapped tensors</div>`;
       out.body += npSegs(ramSegs, hw.ram_total_gb);
     }
   } else if (sel.kind === 'disk') {
     const tot = hw.disk_total_gb || 0, free = hw.disk_free_gb || 0, used = tot - free;
     out.title = `MODEL STORE · ${esc(hw.ollama_models_dir || '~/.ollama')}`;
-    out.body = npMeter('disk', used / Math.max(1, tot), `${fmtSize(used)} / ${fmtSize(tot)}`)
-      + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok');
+    out.body = npMeter('disk', used / Math.max(1, tot), `${fmtSize(used)} / ${fmtSize(tot)}`, '', 'disk.used')
+      + npRow('free', fmtSize(free), used / tot > .9 ? 'bad' : 'ok', 'disk.free');
     const inst = S.models || [];
     if (inst.length)
-      out.body += npRow('models', `${inst.length} installed · Σ ${fmtSizeDec(inst.reduce((a, m) => a + (m.size_gb || 0), 0))}`, 'dim');
+      out.body += npRow('models', `${inst.length} installed · Σ ${fmtSizeDec(inst.reduce((a, m) => a + (m.size_gb || 0), 0))}`, 'dim', 'disk.models');
     const pulling = Object.entries(S.pulls || {})
       .filter(([, v]) => !['done', 'error', 'stale'].includes(v.status));
     if (pulling.length)
-      out.body += `<div class="np-sec">▸ pulling now</div>` + pulling.map(([n, v]) =>
-        npRow(esc(dispName(n)), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn')).join('');
+      out.body += `<div class="np-sec" data-tipid="disk.pull">▸ pulling now</div>` + pulling.map(([n, v]) =>
+        npRow(esc(dispName(n)), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn', 'disk.pull')).join('');
     // THE one place ollama runtime config lives — curated values with
     // defaults filled in, plus any configured vars not curated
     const rt = [
-      ['host', env.OLLAMA_HOST || '127.0.0.1:11434'],
-      ['kv cache', env.OLLAMA_KV_CACHE_TYPE || 'f16'],
-      ['flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off'],
+      ['host', env.OLLAMA_HOST || '127.0.0.1:11434', 'ollama.host'],
+      ['kv cache', env.OLLAMA_KV_CACHE_TYPE || 'f16', 'ollama.kv'],
+      ['flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off', 'ollama.fa'],
       ['ctx cap', env.OLLAMA_CONTEXT_LENGTH
-        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'native'],
-      ['num_parallel', env.OLLAMA_NUM_PARALLEL || '1'],
-      ['max loaded', env.OLLAMA_MAX_LOADED_MODELS || 'auto'],
-      ['max queue', env.OLLAMA_MAX_QUEUE || '—'],
-      ['keep_alive', env.OLLAMA_KEEP_ALIVE || '5m'],
-      ['sched spread', env.OLLAMA_SCHED_SPREAD === 'true' ? 'on' : 'off'],
+        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'native', 'ollama.ctx'],
+      ['num_parallel', env.OLLAMA_NUM_PARALLEL || '1', 'ollama.parallel'],
+      ['max loaded', env.OLLAMA_MAX_LOADED_MODELS || 'auto', 'ollama.maxloaded'],
+      ['max queue', env.OLLAMA_MAX_QUEUE || '—', 'ollama.maxqueue'],
+      ['keep_alive', env.OLLAMA_KEEP_ALIVE || '5m', 'ollama.keepalive'],
+      ['sched spread', env.OLLAMA_SCHED_SPREAD === 'true' ? 'on' : 'off', 'ollama.spread'],
     ];
-    out.body += `<div class="np-sec">▸ ollama runtime — v${esc(hw.ollama_version || '?')}${hw.ollama_up ? '' : ' · DOWN'}</div>`
-      + rt.map(([k, v]) => npRow(k, esc(v), 'dim')).join('');
+    out.body += `<div class="np-sec" data-tipid="sec.runtime">▸ ollama runtime — v${esc(hw.ollama_version || '?')}${hw.ollama_up ? '' : ' · DOWN'}</div>`
+      + rt.map(([k, v, tip]) => npRow(k, esc(v), 'dim', tip)).join('');
     const curated = new Set(['OLLAMA_HOST', 'OLLAMA_MODELS', 'OLLAMA_KV_CACHE_TYPE',
       'OLLAMA_FLASH_ATTENTION', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_NUM_PARALLEL',
       'OLLAMA_MAX_LOADED_MODELS', 'OLLAMA_MAX_QUEUE', 'OLLAMA_KEEP_ALIVE',
       'OLLAMA_SCHED_SPREAD']);
     out.body += Object.entries(env).filter(([k]) => !curated.has(k))
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => npRow(k.replace(/^OLLAMA_/, '').toLowerCase(), esc(v), 'dim'))
+      .map(([k, v]) => npRow(k.replace(/^OLLAMA_/, '').toLowerCase(), esc(v), 'dim', 'ollama.env'))
       .join('');
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
     out.body = `<div class="np-sec">▸ rails</div>`
-      + npRow('accelerators', `${nGpu}× ${esc((hw.gpus?.[0]?.name || 'gpu').replace(/NVIDIA GeForce /, ''))}`)
-      + npRow('host silicon', `${hw.cpu_cores || '?'}c ${esc((hw.cpu_name || '').split(' ').pop() || 'cpu')}`)
-      + npRow('est draw', `~${nGpu * 350 + 175}W peak · no sensor — nvidia-smi power n/a`, 'dim wrap')
-      + `<div class="np-sec">▸ status leds</div>`
-      + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off')
-      + npRow('spread sched', env.OLLAMA_SCHED_SPREAD === 'true' ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off')
-      + npRow('ollama', esc(`v${hw.ollama_version || '?'} · ${hw.ollama_up ? 'up' : 'DOWN'}`), hw.ollama_up ? 'ok' : 'bad')
-      + `<div class="np-sec">▸ verdict</div>`
-      + npRow('the fit', esc(S.plan?.verdict || 'no loadout'), (S.plan?.fits ? 'ok' : 'warn') + ' wrap');
+      + npRow('accelerators', `${nGpu}× ${esc((hw.gpus?.[0]?.name || 'gpu').replace(/NVIDIA GeForce /, ''))}`, '', 'psu.accel')
+      + npRow('host silicon', `${hw.cpu_cores || '?'}c ${esc((hw.cpu_name || '').split(' ').pop() || 'cpu')}`, '', 'psu.host')
+      + npRow('est draw', `~${nGpu * 350 + 175}W peak · no sensor — nvidia-smi power n/a`, 'dim wrap', 'psu.draw')
+      + `<div class="np-sec" data-tipid="sec.leds">▸ status leds</div>`
+      + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off', '', 'ollama.fa')
+      + npRow('spread sched', env.OLLAMA_SCHED_SPREAD === 'true' ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off', '', 'ollama.spread')
+      + npRow('ollama', esc(`v${hw.ollama_version || '?'} · ${hw.ollama_up ? 'up' : 'DOWN'}`), hw.ollama_up ? 'ok' : 'bad', 'psu.ollama')
+      + `<div class="np-sec" data-tipid="sec.verdict">▸ verdict</div>`
+      + npRow('the fit', esc(S.plan?.verdict || 'no loadout'), (S.plan?.fits ? 'ok' : 'warn') + ' wrap', 'psu.fit');
   }
   return out;
 }

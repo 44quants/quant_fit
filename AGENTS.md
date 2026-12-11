@@ -150,6 +150,15 @@ CPU offload path ok.
   stay separate.
 - tooltips are `data-tip` + `#tip` delegation (sieve-style), SVG
   segments keep the mouse-follow `tip()`.
+- Node-inspector RICH tooltips: rows carry `data-tipid` (+ optional
+  `data-tipc` = live "model · part — GiB" title); `tipRich()` renders
+  `NP_TIPS[id]` = `{t,b,s}` (title/body-html/`▸ sizing` footer) into
+  `#tip.rich` (tt-t/tt-b/tt-s styling). `npRow`/`npMeter` take a tipid
+  as 4th/5th arg; `npSeg` auto-tips per `part` (`seg.*`); `.np-sec`
+  headers can carry tipids too. `ollama.*` texts mirror
+  `ollama serve --help` (0.40.21) — keep them sizing-framed, not
+  encyclopedic. tip() and tipAnchor() must clear the `rich` class.
+  shot.py: `tipstore/tipgpu/tipseg/tipcpu/tipram/tippsu/tipsim`.
 - verify RAM measurement: ollama runners run as comm `llama-server`
   (NOT "ollama") — `_RUNNER_COMMS` covers both. CPU-mapped weights are
   lazily-faulted mmap: predicted ram_gb = buffer reservation (upper

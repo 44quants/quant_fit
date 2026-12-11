@@ -160,6 +160,53 @@ def overload(d):
     for m in ["qwen4-1m", "qwen3.8-256k", "bielik", "llama3.1"]:
         assert add_model(d, m), f"no {m}"
 
+def _node_pop(d, idx, tipid):
+    """open node-popup #idx (cpu0 ram1 disk2 psu3 gpu0=4 …) + hover a rich-tip row"""
+    nodes = d.find_elements(By.CSS_SELECTOR, ".mch-node")
+    assert len(nodes) > idx, "machine node missing"
+    nodes[idx].click()
+    time.sleep(0.7)
+    row = d.find_element(By.CSS_SELECTOR, f'.npop [data-tipid="{tipid}"]')
+    ActionChains(d).move_to_element(row).perform()
+    time.sleep(0.6)
+
+@scenario
+def tipstore(d):
+    """model-store popup + rich tooltip on an ollama-runtime row"""
+    _node_pop(d, 2, "ollama.kv")
+
+@scenario
+def tipgpu(d):
+    """gpu popup + rich tooltip on the vram meter"""
+    _node_pop(d, 4, "gpu.vram")
+
+@scenario
+def tipseg(d):
+    """gpu popup + rich tooltip on a resident segment row"""
+    _node_pop(d, 4, "seg.weights")
+
+@scenario
+def tipcpu(d):
+    """cpu popup + rich tooltip"""
+    _node_pop(d, 0, "cpu.loadavg")
+
+@scenario
+def tipram(d):
+    """ram-dimms popup + rich tooltip"""
+    _node_pop(d, 1, "ram.reserve")
+
+@scenario
+def tippsu(d):
+    """psu popup + rich tooltip on the est-draw row"""
+    _node_pop(d, 3, "psu.draw")
+
+@scenario
+def tipsim(d):
+    """simulated plan → gpu popup + rich tooltip on a kv segment"""
+    sim_mode(d)
+    assert add_model(d, "llama3.1:8b"), "llama card not found"
+    _node_pop(d, 4, "seg.kv")
+
 if __name__ == "__main__":
     # usage: shot.py [WxH] [scenario...] — e.g. shot.py 840x700 simulate
     args = sys.argv[1:]

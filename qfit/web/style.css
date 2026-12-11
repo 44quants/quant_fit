@@ -322,6 +322,28 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
   max-width: 340px;
   box-shadow: 0 6px 18px rgba(0,0,0,.55), inset 0 1px 0 rgba(94,234,212,.12);
 }
+/* rich tip — structured parameter explanations (node inspector) */
+#tip.rich { white-space: normal; max-width: 330px; padding: 8px 11px 9px; line-height: 1.5; }
+#tip.rich .tt-t {
+  color: var(--accent); font-weight: 600; letter-spacing: .3px;
+  border-bottom: 1px dashed rgba(94,234,212,.25); padding-bottom: 3px; margin-bottom: 4px;
+}
+#tip.rich .tt-b { color: var(--fg2); }
+#tip.rich .tt-b b, #tip.rich .tt-b i { color: var(--fg); }
+#tip.rich .tt-b code { color: var(--accent); }
+#tip.rich .tt-b ul { margin: 4px 0 1px; padding-left: 15px; }
+#tip.rich .tt-b li { margin: 1.5px 0; }
+#tip.rich .tt-s {
+  margin-top: 5px; padding-top: 4px;
+  border-top: 1px dashed var(--line2); color: var(--accent2);
+}
+#tip.rich .tt-s::before { content: '▸ sizing — '; color: var(--dim); }
+/* rows that carry a rich tip get a subtle hint on hover */
+[data-tipid] { cursor: help; }
+.npop .np-row[data-tipid]:hover, .npop .np-seg[data-tipid]:hover {
+  background: rgba(94,234,212,.07); border-radius: 3px;
+}
+.npop .np-sec[data-tipid]:hover { opacity: 1; }
 
 /* palette family grouping (ctx variants of one model) */
 .pal-group { border: 1px solid var(--line); border-radius: 9px; padding: 4px 6px 6px; margin-bottom: 9px; }
