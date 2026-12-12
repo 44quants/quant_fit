@@ -1250,7 +1250,11 @@ function renderLive() {
     const b = H('div', 'lm-body');
     const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
     const partialGpu = /%\s*GPU/.test(m.processor || '') && !m.processor.startsWith('100');
+    // key present = plan attributed this model's host share; cmGb ≤ 0.05
+    // then means ~no cpu-mapped tables → the share is real layer offload
+    const planKnown = m.name in (S.liveCpuMap || {});
     const cmGb = (S.liveCpuMap || {})[m.name] || 0;
+    const realOffload = planKnown && cmGb <= 0.05;
     // measured runner VRAM — ps size_vram under-reports multi-blob archs
     const measVram = psMeasuredVram(m);
     const vramDiff = measVram != null && Math.abs(measVram - m.vram_gb) > 0.15 * m.vram_gb;
@@ -1260,7 +1264,7 @@ function renderLive() {
         ? ` <i class="ctx-tag" data-tip="${esc(`measured runner VRAM (nvidia-smi per-process)\nollama ps reports ${fmtSize(m.vram_gb)} — it under-counts\nmulti-blob archs; the bar shows the real footprint`)}">(measured)</i>`
         : '') + `</b></div>`
       + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
-      + `<div class="llr"><span>processor</span><b${partialGpu ? ' data-tip="ps counts host-RAM bytes as \'CPU\' — for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute"' : ''}>${esc(m.processor || '—')}</b></div>`
+      + `<div class="llr"><span>processor</span><b${partialGpu ? ` data-tip="ps counts host-RAM bytes as 'CPU' — ${realOffload ? 'here that share is offloaded layers: real CPU compute, slower inference' : 'for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute'}"` : ''}>${esc(m.processor || '—')}</b></div>`
       + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
       + (() => {
         const labels = { native: 'native max', env: 'env cap', modelfile: 'modelfile param',
@@ -1284,8 +1288,10 @@ function renderLive() {
       // notes row — last; collect any notes for this model here
       + (partialGpu && cmGb > 0.3
         ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
-        : partialGpu && ram > 0.3
-          ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
+        : partialGpu && ram > 0.3 && realOffload
+          ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(ram)} real CPU offload —<br>layers spilled to RAM (slower)</b></div>`
+          : partialGpu && ram > 0.3
+            ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);
