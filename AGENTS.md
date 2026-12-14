@@ -15,7 +15,9 @@ reason.
 
 - **Server**: `uv run qfit serve` → `http://127.0.0.1:8401`.
 - **Auth**: Bearer or `qfit_token` cookie; token at
-  `~/.config/quantfit/token` (`qfit token` prints it + login URL).
+  `~/.config/quantfit/token` (`qfit token` prints it + login URL;
+  `qfit token --rotate` invalidates it and mints a new one — restart a
+  running daemon to apply).
 - **Config**: `~/.config/quantfit/config.toml`; ollama server env is
   parsed from `OLLAMA_CONF` (default `/etc/ollama.conf`) — KV type,
   ctx cap, sched-spread etc. all come from there.
