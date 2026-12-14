@@ -42,6 +42,10 @@ def load() -> Config:
             return cfg
         cfg.ollama_url = raw.get("ollama_url", cfg.ollama_url)
         cfg.port = int(raw.get("port", cfg.port))
+        if "data_dir" in raw:
+            cfg.home = Path(raw["data_dir"]).expanduser()
+        cfg.db_path = (Path(raw["db_path"]).expanduser() if "db_path" in raw
+                       else cfg.home / "qfit.db")
         cfg.gpu_reserve_gb = float(raw.get("gpu_reserve_gb", cfg.gpu_reserve_gb))
         cfg.ram_reserve_gb = float(raw.get("ram_reserve_gb", cfg.ram_reserve_gb))
         cfg.ollama_conf = raw.get("ollama_conf", cfg.ollama_conf)

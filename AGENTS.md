@@ -22,7 +22,9 @@ reason.
   parsed from `OLLAMA_CONF` (default `/etc/ollama.conf`) — KV type,
   ctx cap, sched-spread etc. all come from there.
 - **DB**: `~/.local/share/quantfit/qfit.db` — verifications + saved
-  loadouts. GGUF-header cache: `~/.local/share/quantfit/gguf-cache/`.
+  loadouts. GGUF-header cache: `<data_dir>/gguf-cache/`. Data dir is
+  relocatable via `data_dir` in config.toml (this machine:
+  `/mnt/data/quant_fit`); `db_path` can be overridden separately.
 
 ## CLI
 

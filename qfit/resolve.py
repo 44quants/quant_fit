@@ -12,15 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from . import gguf
+from .config import load
 from .ollama import OllamaClient, base_tag, registry_name
 from .sizing import ModelReq
-
-CACHE_DIR = Path("~/.local/share/quantfit/gguf-cache").expanduser()
 
 
 def _cache_path(name: str, tag: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}__{tag}")
-    return CACHE_DIR / f"{safe}.json"
+    return load().home / "gguf-cache" / f"{safe}.json"
 
 
 def _meta_from_show(show: dict) -> dict[str, Any]:

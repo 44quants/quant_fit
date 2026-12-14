@@ -74,7 +74,7 @@ name = "H100 80GB"
 vram_gb = 80.0
 ```
 
-Data lives at `~/.local/share/quantfit/`: `qfit.db` (verifications +
+Data lives at `~/.local/share/quantfit/` by default (`data_dir` in config.toml relocates it):: `qfit.db` (verifications +
 saved loadouts), `gguf-cache/` (range-fetched remote headers).
 
 ## Web UI
