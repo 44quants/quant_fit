@@ -129,6 +129,11 @@ CPU offload path ok.
   media queries (source-order override). Palette cap uses
   `min(px, Nvh)` so short windows don't get squeezed.
 - `node --check qfit/web/*.js` for JS syntax.
+- `qfit/web/apple-touch-icon.png` is GENERATED from `logo.svg` (Omarchy
+  webapp icon auto-detect) — after changing the logo, regenerate:
+  `rsvg-convert -w 512 -h 512 qfit/web/logo.svg | magick png:- -trim
+  +repage -resize 240x240 -gravity center -background none -extent
+  256x256 qfit/web/apple-touch-icon.png`
 - ollama `processor` "NN% GPU" counts host-RAM bytes as CPU — for PLE
   archs (qwen4exp, gemma4) that's mmap'd tables, NOT offloaded compute.
   Live mode calls /api/plan on liveSpecs to split host share into
