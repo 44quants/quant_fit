@@ -74,9 +74,9 @@ def _run(argv: list[str], timeout: int = 10) -> str | None:
 
 # ---------------------------------------------------------------- GPUs
 
-# ollama runner process names — llama-server holds every model's VRAM;
-# matching these in nvidia-smi compute-apps gives the MEASURED model
-# footprint that /api/ps size_vram under-reports on multi-blob archs
+# inference runner process names — llama-server holds model VRAM for both
+# ollama and standalone llama.cpp servers. Runtime providers decide which
+# process belongs to which runtime; this layer only measures bytes.
 RUNNER_COMMS = ("ollama", "llama-server", "llama_server", "rocm", "runner")
 
 
@@ -94,9 +94,9 @@ def _runner_model_arg(pid: int) -> str:
 
 
 def runner_procs() -> list[dict]:
-    """Per (pid, gpu) rows of VRAM held by ollama runner processes —
-    ground truth /api/ps size_vram lacks on multi-blob archs.
-    'blob' is the --model arg basename (sha256-…) for manifest mapping."""
+    """Per (pid, gpu) rows of VRAM held by inference runner processes.
+    'blob' is the --model arg basename (sha256-…) used by the ollama
+    provider for manifest mapping; standalone llama.cpp uses the pid."""
     if not shutil.which("nvidia-smi"):
         return []
     umap = _run(["nvidia-smi", "--query-gpu=index,uuid",
@@ -138,7 +138,7 @@ def runner_procs() -> list[dict]:
 
 
 def runner_vram() -> dict[int, float]:
-    """Per-GPU GiB held by ollama runner processes (NVIDIA only)."""
+    """Per-GPU GiB held by discovered inference runners (NVIDIA only)."""
     per: dict[int, float] = {}
     for r in runner_procs():
         per[r["index"]] = per.get(r["index"], 0) + r["gib"]

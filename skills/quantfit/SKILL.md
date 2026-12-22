@@ -9,7 +9,10 @@ QuantFit answers "will these models fit?" for a local ollama box. It
 predicts the memory anatomy per device (weights / KV / compute /
 CPU-mapped tensors), packs a multi-model loadout the way the ollama
 scheduler would, then — on request — loads the models for real and
-scores the prediction (`ollama ps` + nvidia-smi).
+scores the prediction (`ollama ps` + nvidia-smi). LIVE monitoring also
+normalizes standalone llama.cpp servers through the provider layer in
+`qfit/runtimes/` (read-only — their lifecycle belongs to the process
+that launched them).
 
 Server `qfit serve` → :8401. Token at `~/.config/quantfit/token`.
 Full ops reference: repo `AGENTS.md`.
@@ -51,6 +54,19 @@ Remote arch comes from the GGUF header range-fetch (~2MB; more when the
 model has MoE/PLE tensors), cached in `~/.local/share/quantfit/gguf-cache/`.
 Stale caches predate fields — delete the dir if results look off.
 
+## Runtime monitor
+
+```bash
+curl -H "$H" :8401/api/runtime            # providers + normalized instances
+curl -H "$H" ':8401/api/runtime?refresh=1' # bypass the sub-second cache
+```
+
+Rows carry `provider`, `key`, `status` (ready/loading/stopping), VRAM
+per GPU, host PSS/RSS, endpoint/pid, slots, ctx, and `can_unload`.
+ollama rows are actionable; llama.cpp rows are monitor-only. ollama uses
+past `expires_at` to mean stopping — keep the UI's disabled × +
+`Stopping…` behavior intact.
+
 ## Interpreting results
 
 - `size_vram` ≈ weights + KV + compute reserve + rotation — that is what
@@ -80,3 +96,4 @@ Stale caches predate fields — delete the dir if results look off.
   ctx default = model native capped by `OLLAMA_CONTEXT_LENGTH`.
 - UI work: `node --check qfit/web/*.js`; screenshots via
   `uv run python tests/shot.py [scenario]` (chromium+chromedriver).
+- Runtime provider work: `uv run python -m unittest -v tests/test_runtimes.py`.

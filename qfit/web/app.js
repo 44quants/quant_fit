@@ -6,11 +6,11 @@ const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
 
 const S = window.QFIT = {
-  hw: null, models: [], ps: [],
+  hw: null, models: [], ps: [], instances: [], providers: [],
   loadout: [],            // [{iid, name, ctx, kv_type, offload, parallel}]
   iid: 0,                 // loadout instance counter
-  live: false, liveTimer: 0,   // LIVE mode: board shows real ollama state
-  liveCpuMap: {}, busy: {},    // name → 'loading'|'unloading' (real ops)
+  live: false, liveTimer: 0,   // LIVE mode: board shows real runtime state
+  liveCpuMap: {}, busy: {}, busySince: {},   // runtime key → loading/unloading/stopping
   plan: null, pulls: {},
   colors: (() => {        // model -> hex — persisted, reload-stable
     try { return JSON.parse(localStorage.getItem('qfit-colors2')) || {}; }
@@ -53,8 +53,9 @@ const psEntry = n => (S.ps || []).find(p => canon(p.name) === canon(n));
 const isResident = n => !!psEntry(n);
 // real load/unload — live mode only (blocks on the server until ready)
 async function liveLoad(name, ctx) {
-  if (S.busy[name]) return;
-  S.busy[name] = 'loading'; renderPalette();
+  const key = canon(name);
+  if (S.busy[key]) return;
+  S.busy[key] = 'loading'; S.busySince[key] = Date.now(); renderPalette();
   try {
     await api(`/api/models/${encodeURIComponent(name)}/load`,
       { method: 'POST', body: ctx ? { ctx } : {}, timeout: 620000 });
@@ -62,19 +63,25 @@ async function liveLoad(name, ctx) {
   } catch (e) {
     toast(`⚠ load ${dispName(name)} failed — ${e.message}`, true);
   }
-  delete S.busy[name];
+  delete S.busy[key]; delete S.busySince[key];
   renderPalette(); renderMachine(); renderLoadout();
 }
 async function liveUnload(name) {
-  if (S.busy[name]) return;
-  S.busy[name] = 'unloading'; renderPalette(); renderLoadout();
+  const key = canon(name);
+  if (S.busy[key]) return;
+  S.busy[key] = 'unloading'; S.busySince[key] = Date.now(); renderPalette(); renderLoadout();
+  let ok = false;
   try {
     await api(`/api/models/${encodeURIComponent(name)}/unload`, { method: 'POST' });
+    ok = true;
+    // the runner can stay visible in ps for seconds/minutes while it exits —
+    // keep the row busy until the next poll sees it gone or expired
+    S.busy[key] = 'stopping';
     await loadModels(); await loadLivePlan().catch(() => {});
   } catch (e) {
     toast(`⚠ unload ${dispName(name)} failed — ${e.message}`, true);
   }
-  delete S.busy[name];
+  if (!ok) { delete S.busy[key]; delete S.busySince[key]; }
   renderPalette(); renderMachine(); renderLoadout();
 }
 // shared confirm dialog — Esc/backdrop/cancel dismiss, ok fires onOk
@@ -114,20 +121,37 @@ function confirmLoad(name) {
 // split ∝ ps size_vram shares; null when unmeasured (non-NVIDIA, no runner)
 function psMeasuredVram(m) {
   if (m.vram_meas_gb != null) return m.vram_meas_gb;
-  const tot = Object.values(S.hw.runner_vram || {}).reduce((a, x) => a + x, 0);
+  if (m.vram_per_gpu) {
+    const t = Object.values(m.vram_per_gpu).reduce((a, x) => a + (+x || 0), 0);
+    if (t > 0) return t;
+  }
+  if ((m.provider || 'ollama') !== 'ollama') return null;
+  // last-resort ollama fallback: measured ollama-runner bytes split ∝ ps
+  // shares. External runtimes are excluded — their exact rows are already
+  // in vram_per_gpu, so hw.runner_vram (all inference processes) never
+  // inflates an ollama estimate.
+  const rows = (S.ps || []).map(x => Object.values(x.vram_per_gpu || {})
+    .reduce((a, y) => a + (+y || 0), 0));
+  const tot = rows.reduce((a, x) => a + x, 0);
   if (tot <= 0 || !(m.vram_gb > 0)) return null;
   const psTot = (S.ps || []).reduce((a, x) => a + (x.vram_gb || 0), 0) || 1;
   return tot * m.vram_gb / psTot;
 }
 // confirmation popup before a real unload — spells out the consequences
 function confirmUnload(m) {
-  const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+  const key = rowKey(m) || canon(m.name);
+  if (S.busy[key] || m.status === 'stopping') {
+    toast(`${dispName(m.name)} is already stopping`, true);
+    return;
+  }
+  const ram = liveHostRam(m);
   const vram = psMeasuredVram(m) ?? m.vram_gb;
   confirmDlg({
     title: `unload ${esc(m.name)}?`,
-    body: `frees ${fmtSize(vram || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''} now,
-      but any in-flight request is dropped and the next prompt cold-starts
-      the runner — reload takes seconds to minutes depending on size.`,
+    body: `asks ollama to free ${fmtSize(vram || 0)} VRAM${ram > 0.05 ? ` + ${fmtSize(ram)} RAM` : ''}.
+      Any in-flight request is dropped; the runner exits asynchronously and
+      the card stays at <b>Stopping…</b> until it is really gone. The next
+      prompt cold-starts it — reload takes seconds to minutes depending on size.`,
     ok: 'unload', okClass: 'danger', onOk: () => liveUnload(m.name),
   });
 }
@@ -314,21 +338,55 @@ function toast(msg, warn = false) {
 }
 
 // ------------------------------------------------------------------ data
+function renderNavStatus() {
+  const st = $('#ollama-status');
+  if (!st || !S.hw) return;
+  const ext = (S.providers || []).filter(p => p.name !== 'ollama' && p.instances > 0)
+    .map(p => `${p.name} ${p.instances}`);
+  st.textContent = `ollama ${S.hw.ollama_version || '?'}` + (ext.length ? ` · ${ext.join(' · ')}` : '');
+  st.className = 'nav-right ' + (S.hw.ollama_up ? 'ok' : 'down');
+  st.title = 'inference runtimes' + (ext.length ? `: ${ext.join(', ')}` : '');
+}
 async function loadHw() {
   S.hw = await api('/api/hw');
   const env = S.hw.ollama_env || {};
   S.serverKv = env.OLLAMA_KV_CACHE_TYPE || 'f16';
   S.ctxCap = parseInt(env.OLLAMA_CONTEXT_LENGTH || '0') || 0;
-  const st = $('#ollama-status');
-  if (st) {
-    st.textContent = `ollama ${S.hw.ollama_version || '?'}`;
-    st.className = 'nav-right ' + (S.hw.ollama_up ? 'ok' : 'down');
+  renderNavStatus();
+}
+const rowKey = m => m?.key || m?.name || '';
+const liveRows = () => {
+  const rows = [...(S.instances || [])];
+  for (const p of (S.ps || []))
+    if (!rows.some(r => r.provider === 'ollama' && rowKey(r) === rowKey(p))) rows.push(p);
+  return rows;
+};
+const rowRam = m => m.ram_gb ?? Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
+const liveHostRam = rowRam;
+function syncBusy() {
+  const rows = liveRows();
+  for (const [k, v] of Object.entries(S.busy)) {
+    const row = rows.find(r => rowKey(r) === k);
+    const clear = () => { delete S.busy[k]; delete S.busySince[k]; };
+    if (!row && (v === 'unloading' || v === 'stopping')) clear();
+    else if (row?.status === 'stopping' && v === 'unloading') S.busy[k] = 'stopping';
+    // safety valve: if ps never exposes the expired/stopping state (races,
+    // daemon restart), do not leave the × dead forever
+    else if ((v === 'unloading' || v === 'stopping') && row?.status === 'ready'
+      && Date.now() - (S.busySince[k] || 0) > 30000) clear();
   }
 }
 async function loadModels() {
-  const d = await api('/api/models');
+  const [d, rt] = await Promise.all([
+    api('/api/models'),
+    api('/api/runtime').catch(() => ({ instances: [], providers: [] })),
+  ]);
   S.models = d.models || [];
   S.ps = d.ps || [];
+  S.instances = rt.instances || [];
+  S.providers = rt.providers || [];
+  syncBusy();
+  renderNavStatus();
 }
 async function refreshPulls() {
   const d = await api('/api/pulls');
@@ -355,7 +413,7 @@ function modelCard(m, aliases = []) {
   const nInLoad = S.loadout.filter(l => l.name === m.name).length;
   const inLoad = !S.live && nInLoad > 0;
   const ps = S.live ? psEntry(m.name) : null;
-  const busy = S.busy[m.name];
+  const busy = S.busy[canon(m.name)];
   const c = H('div', 'mcard' + (inLoad ? ' in-load' : '')
     + (ps ? ' live' : '') + (busy ? ' busy' : ''));
   c.innerHTML = `
@@ -385,7 +443,7 @@ function modelCard(m, aliases = []) {
   }
   attachDrag(c, { name: m.name, size_gb: m.size_gb, size_gib: m.size_gib });
   c.addEventListener('click', () => {
-    if (c._dragged || S.busy[m.name]) return;
+    if (c._dragged || S.busy[canon(m.name)]) return;
     if (!S.live) { addToLoadout({ name: m.name, size_gb: m.size_gb, size_gib: m.size_gib }); return; }
     if (!ps) confirmLoad(m.name);   // resident cards: unload lives on the right panel
   });
@@ -607,7 +665,7 @@ function attachDrag(el, spec) {
       drag?.ghost?.remove();
       if (drag?.started && over) {
         if (S.live) {
-          if (!isResident(drag.spec.name) && !S.busy[drag.spec.name])
+          if (!isResident(drag.spec.name) && !S.busy[canon(drag.spec.name)])
             confirmLoad(drag.spec.name);
         } else addToLoadout(drag.spec);
       }
@@ -1050,10 +1108,14 @@ function parseCtx(s) {
 // colorful digest of the whole-machine state — placement, resources,
 // whether this exact config was verified on hardware, what to do next
 const dispName = mn => {
-  const base = mn.split(':')[0].split('/').pop();
-  const clash = S.loadout.some(l => l.name !== mn && l.name.split(':')[0].split('/').pop() === base)
-    || (S.ps || []).some(m => m.name !== mn && m.name.split(':')[0].split('/').pop() === base);
-  const tag = mn.includes(':') ? mn.split(':')[1] : '';
+  const inst = (S.instances || []).find(x => rowKey(x) === mn);
+  const raw = inst?.name || mn;
+  if (inst && (inst.provider || 'ollama') !== 'ollama')
+    return raw.length > 30 ? raw.slice(0, 27) + '…' : raw;
+  const base = raw.split(':')[0].split('/').pop();
+  const clash = S.loadout.some(l => l.name !== raw && l.name.split(':')[0].split('/').pop() === base)
+    || liveRows().some(m => m.name !== raw && m.name.split(':')[0].split('/').pop() === base);
+  const tag = raw.includes(':') ? raw.split(':')[1] : '';
   return clash && tag ? `${base}:${tag}` : base;
 };
 
@@ -1140,38 +1202,47 @@ async function loadLivePlan() {
   for (const m of (p?.models || [])) S.liveCpuMap[m.name] = m.cpu_weights_gb || 0;
 }
 function liveSlots() {
-  const res = S.ps || [];
-  // measured per-GPU runner bytes (nvidia-smi compute-apps) — ps size_vram
-  // under-reports multi-blob archs by GiBs; split runner bytes ∝ ps shares
-  const rvram = S.hw.runner_vram || {};
-  const psTot = res.reduce((a, m) => a + (m.vram_gb || 0), 0) || 1;
+  const res = liveRows();
+  // per-GPU runner bytes come measured from the runtime providers. Rows
+  // without a per-GPU attribution (non-NVIDIA, process scan races) fall
+  // back to their reported footprint spread by slot order.
   const slots = S.hw.gpus.map((g, i) => {
     const used = g.used_gb || 0;
     const segs = [];
     let attr = 0;
-    const measured = rvram[g.index];
     for (const m of res) {
-      const share = m.vram_per_gpu
-        ? (m.vram_per_gpu[g.index] || 0)
-        : measured != null
-          ? Math.min(measured * (m.vram_gb || 0) / psTot, used - attr)
-          : Math.min((m.vram_gb || 0) * gpuWeight(i), used - attr);
-      if (share > 0.01) { segs.push({ model: m.name, part: 'weights', gb: share }); attr += share; }
+      const key = rowKey(m);
+      const total = psMeasuredVram(m) ?? (m.vram_gb || 0);
+      const raw = m.vram_per_gpu
+        ? (+m.vram_per_gpu[g.index] || 0)
+        : total * gpuWeight(i);
+      const share = Math.min(raw, Math.max(0, used - attr));
+      if (share > 0.01) { segs.push({ model: key, part: 'weights', gb: share }); attr += share; }
     }
     return { kind: 'gpu', index: g.index, name: g.name, capacity_gb: g.vram_gb,
       system_gb: Math.max(0, used - attr), used_gb: attr, free_gb: g.free_gb,
       pct: g.vram_gb ? 100 * used / g.vram_gb : 0, segments: segs };
   });
-  // host share = size − vram. Known cpu-mapped bytes → 'cpu-map'; a small
-  // remainder is host overhead ('host'), not layer offload → no CPU badge
+  // Host RAM is measured per process for external runtimes. For ollama,
+  // ps only gives the aggregate size, so keep the calibrated cpu-map /
+  // host split from the live plan.
   const ramSegs = res.flatMap(m => {
-    const hostGb = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
-    if (hostGb <= 0.05) return [];
-    const cm = Math.min(hostGb, (S.liveCpuMap || {})[m.name] || 0);
-    const rest = hostGb - cm;
+    const key = rowKey(m);
+    const hostGb = rowRam(m);
+    if (hostGb <= 0.05 && (m.ram_rss_gb || 0) <= 0.05) return [];
+    if ((m.provider || 'ollama') !== 'ollama')
+      return [{ model: key, part: m.meta?.cpu_moe ? 'experts' : 'host', gb: hostGb }];
+    const allocGb = m.ram_alloc_gb ?? hostGb;
+    const cm = Math.min(allocGb, (S.liveCpuMap || {})[m.name] || 0);
+    const rest = allocGb - cm;
+    // ps does not count runner host overhead at all (a full-GPU model often
+    // shows size == vram). Add measured RSS beyond the runtime allocation as
+    // an explicit host segment — real resident bytes, never a CPU-offload badge.
+    const extraRss = Math.max(0, hostGb - allocGb);
     return [
-      cm > 0.05 ? { model: m.name, part: 'cpu-map', gb: cm } : null,
-      rest > 0.05 ? { model: m.name, part: cm > 0.05 ? 'host' : 'weights', gb: rest } : null,
+      cm > 0.05 ? { model: key, part: 'cpu-map', gb: cm } : null,
+      rest > 0.05 ? { model: key, part: cm > 0.05 ? 'host' : 'weights', gb: rest } : null,
+      extraRss > 0.05 ? { model: key, part: 'host', gb: extraRss } : null,
     ].filter(Boolean);
   });
   const ramUsed = ramSegs.reduce((a, s) => a + s.gb, 0);
@@ -1198,7 +1269,7 @@ const liveSpecs = (exclude) => (S.ps || [])
 function enterLive() {
   S.live = true;
   const lb = $('#btn-live');
-  if (lb) { lb.classList.add('on'); lb.dataset.tip = 'live — real ollama state; click to simulate'; }
+  if (lb) { lb.classList.add('on'); lb.dataset.tip = 'live — real inference state; click to simulate'; }
   renderPalette();
   (async () => {
     await Promise.all([loadHw(), loadModels()]).catch(() => {});
@@ -1216,7 +1287,7 @@ function exitLive(specs) {
   if (!S.live) return;
   S.live = false;
   const lb = $('#btn-live');
-  if (lb) { lb.classList.remove('on'); lb.dataset.tip = 'show the real ollama state — read only'; }
+  if (lb) { lb.classList.remove('on'); lb.dataset.tip = 'show the real inference state — read only'; }
   clearInterval(S.liveTimer); S.liveTimer = 0;
   S.liveCpuMap = {};
   if (specs) { S.loadout = specs; for (const l of specs) colorFor(l.name); }
@@ -1224,74 +1295,115 @@ function exitLive(specs) {
 }
 function renderLive() {
   const body = $('#loadout-body'), foot = $('#loadout-foot');
-  const res = S.ps || [];
+  const res = liveRows();
   body.innerHTML = '';
   if (!res.length) {
     body.innerHTML = `<div class="loc-empty"><span class="big">▣</span>
-      nothing resident —<br>ollama has no models loaded</div>`;
+      nothing resident —<br>no runtime has models loaded</div>`;
   }
   for (const m of res) {
-    const color = colorFor(m.name);
+    const key = rowKey(m);
+    const provider = m.provider || 'ollama';
+    const isOllama = provider === 'ollama';
+    const busy = S.busy[key];
+    const stopping = m.status === 'stopping' || busy === 'stopping' || busy === 'unloading';
+    const loading = m.status === 'loading' || busy === 'loading';
+    const measVram = psMeasuredVram(m);
+    const shownTotal = (measVram ?? (m.vram_gb || 0)) + liveHostRam(m) || (m.size_gb || 0);
+    const color = colorFor(key);
     const d = H('div', 'lm live open');
     const head = H('div', 'lm-head');
+    const chip = stopping ? '<span class="chip warn">Stopping…</span>'
+      : loading ? '<span class="chip warn">loading…</span>'
+      : `<span class="chip ok">${isOllama ? 'live' : esc(provider)}</span>`;
+    const canUnload = isOllama && m.can_unload !== false;
+    const xDisabled = !canUnload || stopping || busy;
+    const xBtn = isOllama
+      ? `<button class="lm-x" ${xDisabled ? 'disabled' : ''}
+          data-tip="${xDisabled ? 'already stopping — the runner is exiting' : 'unload from ollama'}">×</button>`
+      : '';
+    const nameTip = `${m.name}\n${provider}${m.endpoint ? `\n${m.endpoint}` : ''}${m.pid ? `\npid ${m.pid}` : ''}`;
     head.innerHTML = `
       <span class="lm-dot" style="background:${color};color:${color}"></span>
-      <span class="lm-name" data-tip="${esc(m.name)}">${esc(m.name)}</span>
-      ${S.busy[m.name] ? `<span class="chip warn">${S.busy[m.name]}…</span>` : '<span class="chip ok">live</span>'}
-      <span class="lm-total">${fmtSize(m.size_gb)}</span>
-      <span class="lm-x" data-tip="unload from ollama">×</span>`;
-    d.addEventListener('mouseenter', () => highlightModel(m.name));
+      <span class="lm-name" data-tip="${esc(nameTip)}">${esc(dispName(key))}</span>
+      ${chip}
+      <span class="lm-total">${fmtSize(shownTotal)}</span>
+      ${xBtn}`;
+    d.addEventListener('mouseenter', () => highlightModel(key));
     d.addEventListener('mouseleave', () => highlightModel(null));
-    head.querySelector('.lm-x').addEventListener('click', ev => {
+    head.querySelector('.lm-x')?.addEventListener('click', ev => {
       ev.stopPropagation();
-      confirmUnload(m);
+      if (!ev.currentTarget.disabled) confirmUnload(m);
     });
     d.appendChild(head);
     const b = H('div', 'lm-body');
-    const ram = Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
-    const partialGpu = /%\s*GPU/.test(m.processor || '') && !m.processor.startsWith('100');
+    const ram = rowRam(m);
+    const partialGpu = isOllama && /%\s*GPU/.test(m.processor || '') && !m.processor.startsWith('100');
     // key present = plan attributed this model's host share; cmGb ≤ 0.05
     // then means ~no cpu-mapped tables → the share is real layer offload
     const planKnown = m.name in (S.liveCpuMap || {});
     const cmGb = (S.liveCpuMap || {})[m.name] || 0;
     const realOffload = planKnown && cmGb <= 0.05;
-    // measured runner VRAM — ps size_vram under-reports multi-blob archs
-    const measVram = psMeasuredVram(m);
-    const vramDiff = measVram != null && Math.abs(measVram - m.vram_gb) > 0.15 * m.vram_gb;
-    b.innerHTML = `<div class="lm-live-rows">`
-      + `<div class="llr"><span>vram</span><b>${fmtSize(measVram ?? m.vram_gb)}`
-      + (vramDiff
-        ? ` <i class="ctx-tag" data-tip="${esc(`measured runner VRAM (nvidia-smi per-process)\nollama ps reports ${fmtSize(m.vram_gb)} — it under-counts\nmulti-blob archs; the bar shows the real footprint`)}">(measured)</i>`
-        : '') + `</b></div>`
-      + `<div class="llr"><span>ram</span><b>${fmtSize(ram)}</b></div>`
-      + `<div class="llr"><span>processor</span><b${partialGpu ? ` data-tip="ps counts host-RAM bytes as 'CPU' — ${realOffload ? 'here that share is offloaded layers: real CPU compute, slower inference' : 'for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute'}"` : ''}>${esc(m.processor || '—')}</b></div>`
-      + `<div class="llr"><span>until</span><b>${esc(until(m.expires_at))}</b></div>`
-      + (() => {
-        const labels = { native: 'native max', env: 'env cap', modelfile: 'modelfile param',
-                         default: 'ollama default', explicit: 'num_ctx at load' };
-        const lbl = labels[m.ctx_tag];
-        if (!m.context_length) return `<div class="llr"><span>ctx</span><b>—</b></div>`;
-        const how = {
-          native: `clamped to the model's native context_length${m.ctx_native ? ` = ${fmtCtx(m.ctx_native)}` : ''} — the runner asked for more (env${S.ctxCap ? ` ${fmtCtx(S.ctxCap)}` : ''} ≥ native)`,
-          env: `OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ''} — no explicit num_ctx, no Modelfile param`,
-          modelfile: `Modelfile num_ctx parameter — no explicit num_ctx at load`,
-          default: `ollama built-in 4096 — no explicit num_ctx, no Modelfile param, env unset`,
-          explicit: `explicit num_ctx passed at load (verify --ctx / api options) — nothing else applies`,
-        }[m.ctx_tag] || 'origin unknown';
-        const tip = `num_ctx = ${m.context_length.toLocaleString()} — ${lbl}\n` +
-          `${how}\n\nresolution order:\n· explicit num_ctx at load\n· Modelfile num_ctx param\n` +
-          `· OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ' (unset)'}\n` +
-          `· clamp to native context_length`;
+    const vramDiff = measVram != null && Math.abs(measVram - (m.vram_gb || 0)) > 0.15 * (m.vram_gb || 0);
+    const measTip = isOllama
+      ? `measured runner VRAM (nvidia-smi per-process)\nollama ps reports ${fmtSize(m.vram_gb)} — it under-counts\nmulti-blob archs; the bar shows the real footprint`
+      : `measured server VRAM — nvidia-smi per-process bytes`;
+    const procLabel = m.processor || m.meta?.backend || '—';
+    const procTip = partialGpu
+      ? ` data-tip="ps counts host-RAM bytes as 'CPU' — ${realOffload ? 'here that share is offloaded layers: real CPU compute, slower inference' : 'for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute'}"`
+      : (!isOllama && m.meta?.backend ? ` data-tip="llama.cpp backend: ${esc(m.meta.backend)}"` : '');
+    const endpointHost = (m.endpoint || '').replace(/^https?:\/\//, '');
+    const stateRows = isOllama
+      ? `<div class="llr"><span>until</span><b>${stopping ? 'when the runner exits' : esc(until(m.expires_at))}</b></div>`
+      : (m.endpoint
+        ? `<div class="llr"><span>endpoint</span><b><a href="${esc(m.endpoint)}" target="_blank" rel="noopener">${esc(endpointHost)}</a>${m.pid ? ` <span class="dim">· pid ${m.pid}</span>` : ''}</b></div>`
+        : (m.pid ? `<div class="llr"><span>process</span><b>pid ${m.pid}</b></div>` : ''));
+    const slotsRow = !isOllama && m.total_slots
+      ? `<div class="llr"><span>slots</span><b>${m.processing || 0} / ${m.total_slots} busy</b></div>` : '';
+    const ctxRow = (() => {
+      if (!m.context_length) return `<div class="llr"><span>ctx</span><b>—</b></div>`;
+      if (!isOllama) {
+        const tip = `per-slot context reported by llama.cpp /slots${m.meta?.cmd_ctx ? `\n--ctx-size ${fmtCtx(m.meta.cmd_ctx)} sizes the server's KV pool` : ''}\n${m.total_slots ? `${m.total_slots} slot${m.total_slots === 1 ? '' : 's'} share that pool (exact split depends on unified-KV mode)` : ''}`;
         return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
-          `<i class="ctx-tag" data-tip="${esc(tip)}">(${esc(m.ctx_tag)})</i></b></div>`;
-      })()
-      // notes row — last; collect any notes for this model here
-      + (partialGpu && cmGb > 0.3
-        ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`
-        : partialGpu && ram > 0.3 && realOffload
-          ? `<div class="llr"><span>note</span><b class="dim">${fmtSize(ram)} real CPU offload —<br>layers spilled to RAM (slower)</b></div>`
-          : partialGpu && ram > 0.3
-            ? `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>` : '')
+          `<i class="ctx-tag" data-tip="${esc(tip)}">(server)</i></b></div>`;
+      }
+      const labels = { native: 'native max', env: 'env cap', modelfile: 'modelfile param',
+                       default: 'ollama default', explicit: 'num_ctx at load' };
+      const lbl = labels[m.ctx_tag];
+      if (!lbl) return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()}</b></div>`;
+      const how = {
+        native: `clamped to the model's native context_length${m.ctx_native ? ` = ${fmtCtx(m.ctx_native)}` : ''} — the runner asked for more (env${S.ctxCap ? ` ${fmtCtx(S.ctxCap)}` : ''} ≥ native)`,
+        env: `OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ''} — no explicit num_ctx, no Modelfile param`,
+        modelfile: `Modelfile num_ctx parameter — no explicit num_ctx at load`,
+        default: `ollama built-in 4096 — no explicit num_ctx, no Modelfile param, env unset`,
+        explicit: `explicit num_ctx passed at load (verify --ctx / api options) — nothing else applies`,
+      }[m.ctx_tag] || 'origin unknown';
+      const tip = `num_ctx = ${m.context_length.toLocaleString()} — ${lbl}\n` +
+        `${how}\n\nresolution order:\n· explicit num_ctx at load\n· Modelfile num_ctx param\n` +
+        `· OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ' (unset)'}\n` +
+        `· clamp to native context_length`;
+      return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
+        `<i class="ctx-tag" data-tip="${esc(tip)}">(${esc(m.ctx_tag)})</i></b></div>`;
+    })();
+    let noteHtml = '';
+    if (!isOllama) {
+      const notes = [];
+      if (m.meta?.cpu_moe) notes.push('cpu-mapped expert tables — compute split by tensor override');
+      if (!m.can_unload) notes.push('monitor-only — lifecycle belongs to the server process');
+      if (notes.length) noteHtml = `<div class="llr"><span>note</span><b class="dim">${notes.join('<br>')}</b></div>`;
+    } else if (partialGpu && cmGb > 0.3) {
+      noteHtml = `<div class="llr"><span>note</span><b class="dim">${fmtSize(cmGb)} cpu-mapped tables —<br>compute still all-GPU</b></div>`;
+    } else if (partialGpu && ram > 0.3 && realOffload) {
+      noteHtml = `<div class="llr"><span>note</span><b class="dim">${fmtSize(ram)} real CPU offload —<br>layers spilled to RAM (slower)</b></div>`;
+    } else if (partialGpu && ram > 0.3) {
+      noteHtml = `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>`;
+    }
+    b.innerHTML = `<div class="lm-live-rows">`
+      + `<div class="llr"><span>vram</span><b>${fmtSize(measVram ?? (m.vram_gb || 0))}`
+      + (vramDiff ? ` <i class="ctx-tag" data-tip="${esc(measTip)}">(measured)</i>` : '') + `</b></div>`
+      + `<div class="llr"><span>ram</span><b data-tip="${esc(isOllama ? 'host memory in use — the larger of the ollama-reported host share and measured runner RSS' : 'proportional host memory (PSS) · plain RSS after it')}">${fmtSize(liveHostRam(m))}${m.ram_rss_gb && Math.abs((m.ram_rss_gb || 0) - liveHostRam(m)) > 0.05 ? ` <span class="dim">· ${fmtSize(m.ram_rss_gb)} rss</span>` : ''}</b></div>`
+      + `<div class="llr"><span>processor</span><b${procTip}>${esc(procLabel)}</b></div>`
+      + stateRows + slotsRow + ctxRow + noteHtml
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);
@@ -1300,22 +1412,34 @@ function renderLive() {
   const vu = gs.reduce((a, s) => a + s.used_gb + s.system_gb, 0);
   const vc = gs.reduce((a, s) => a + s.capacity_gb, 0);
   const ram = liveSlots().find(s => s.kind === 'ram');
-  const rows = res.map(m =>
-    `<div class="sd-row"><span class="sd-name" style="color:${colorFor(m.name)}">${esc(dispName(m.name))}</span>`
-    + `<span class="sd-ctx">${m.context_length ? esc(fmtCtx(m.context_length)) : esc(m.processor || '')}</span>`
-    + `<span class="sd-place ok">${fmtSize(psMeasuredVram(m) ?? m.vram_gb)} vram</span></div>`).join('');
+  const rows = res.map(m => {
+    const key = rowKey(m);
+    return `<div class="sd-row"><span class="sd-name" style="color:${colorFor(key)}" data-tip="${esc(m.name)} · ${esc(m.provider || 'ollama')}">${esc(dispName(key))}</span>`
+      + `<span class="sd-ctx">${m.context_length ? esc(fmtCtx(m.context_length)) : esc(m.provider || '')}</span>`
+      + `<span class="sd-place ok">${fmtSize(psMeasuredVram(m) ?? (m.vram_gb || 0))} vram</span></div>`;
+  }).join('');
   foot.innerHTML = `
-    <div class="verdict ok"><span class="v-dot live"></span><span>LIVE — real ollama state</span></div>
+    <div class="verdict ok"><span class="v-dot live"></span><span>LIVE — real inference state</span></div>
     <div class="sysd">${rows}
       <div class="sd-res">vram <b>${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)} GiB</span></b>
         · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)} GiB</span></b></div>
-      <div class="sd-line dim">read-only — real nvidia-smi + ollama ps; any edit exits live</div>
+      <div class="sd-line dim">read-only — nvidia-smi + /proc + runtime APIs; edits capture ollama into sim</div>
     </div>
     <div class="foot-acts">
       <button id="btn-capture">⤵ simulate this state</button>
       <button id="btn-exit-live">exit live</button>
     </div>`;
-  $('#btn-capture')?.addEventListener('click', () => exitLive(liveSpecs()));
+  const capBtn = $('#btn-capture');
+  if (capBtn) {
+    capBtn.dataset.tip = res.some(m => (m.provider || 'ollama') !== 'ollama')
+      ? 'captures ollama-managed models into the simulator — external servers stay outside ollama and count as system occupancy'
+      : 'capture the resident ollama set into an editable simulation';
+    capBtn.addEventListener('click', () => {
+      if (res.some(m => (m.provider || 'ollama') !== 'ollama'))
+        toast('external servers stay outside the ollama simulation — their memory remains system occupancy');
+      exitLive(liveSpecs());
+    });
+  }
   $('#btn-exit-live')?.addEventListener('click', () => exitLive());
 }
 
@@ -1548,10 +1672,10 @@ const NP_TIPS = {
     b: `one row per block a model owns here — <b>live</b>: attributed
         from nvidia-smi runner bytes; <b>simulating</b>: where the
         planner would place it.` },
-  'sec.resident': { t: 'resident now · ollama ps',
-    b: `models actually loaded, split per GPU — <b>≈</b> is the
-        attributed share; the dim suffix is the model's whole-VRAM
-        total.` },
+  'sec.resident': { t: 'resident now · runtimes',
+    b: `models actually loaded in any discovered runtime, split per GPU —
+        <b>≈</b> is the attributed share; the dim suffix is the model's
+        whole-VRAM total.` },
   // -------------------------------------------------- segment parts
   'seg.weights': { t: 'weights',
     b: `model weight bytes on this device — the bulk of any fit; every
@@ -1736,16 +1860,17 @@ function nodePopContent(sel) {
       out.body += `<div class="np-sec" data-tipid="sec.layout">▸ ${layoutLbl}</div>`;
       out.body += npSegs(segs, cap);
     }
-    const res = (S.ps || []);
+    const res = liveRows();
     const resRows = res.map(m => {
-      const share = m.vram_per_gpu ? (m.vram_per_gpu[i] || 0)
-                                   : (m.vram_gb || 0) * gpuWeight(i);
-      const tot = psMeasuredVram(m) ?? m.vram_gb;
-      return share < 0.01 ? '' : npRow(esc(dispName(m.name)),
+      const key = rowKey(m);
+      const share = m.vram_per_gpu ? (+m.vram_per_gpu[i] || 0)
+                                   : (psMeasuredVram(m) ?? (m.vram_gb || 0)) * gpuWeight(i);
+      const tot = psMeasuredVram(m) ?? (m.vram_gb || 0);
+      return share < 0.01 ? '' : npRow(esc(dispName(key)),
         `≈${fmtSize(share)} <span class="dim">· ${fmtSize(tot || 0)} vram total</span>`, '', 'gpu.resident');
     }).join('');
     if (resRows)
-      out.body += `<div class="np-sec" data-tipid="sec.resident">▸ resident now (ollama ps)</div>` + resRows;
+      out.body += `<div class="np-sec" data-tipid="sec.resident">▸ resident now (all runtimes)</div>` + resRows;
   } else if (sel.kind === 'ram') {
     const s = slot('ram');
     const cap = s ? s.capacity_gb : hw.ram_total_gb;
@@ -2164,7 +2289,7 @@ async function boot() {
   window.addEventListener('hashchange', route);
   connectSse();
   route();
-  enterLive();   // live is the default — the board shows the real ollama state
+  enterLive();   // live is the default — the board shows real runtime state
   // refresh hardware + residency every so often
   setInterval(async () => {
     try { await loadHw(); await loadModels(); } catch (e) {}

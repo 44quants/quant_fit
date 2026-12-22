@@ -9,7 +9,8 @@ memory anatomy per device: weights, KV cache, compute reserve, host-side
 buffers, and CPU-mapped weight tensors. Then press **test on hardware**
 to actually load them and score the prediction against `ollama ps` +
 nvidia-smi. A **LIVE** mode renders the board from the *real* machine
-state (nvidia-smi + `ollama ps`), read-only.
+state, read-only — resident ollama models plus standalone llama.cpp
+servers discovered on the host.
 
 Sibling of [QuantFlow](../quant_flow) (agent flows) and
 [QuantSieve](../quant_sieve) (benchmarks) — same stack, same look.
@@ -25,6 +26,7 @@ Sibling of [QuantFlow](../quant_flow) (agent flows) and
 | `lspci` | optional | last-ditch GPU *names* (VRAM shows as unknown) |
 | `/etc/ollama.conf` (world-readable) | optional | ollama server env — KV type, ctx cap (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
 | `systemctl` | optional | reads the ollama unit's env to find `OLLAMA_MODELS` |
+| local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint |
 | `/proc/{meminfo,cpuinfo}`, `lscpu`, `sysctl` | fallback chain | RAM + CPU (works on Linux and macOS) |
 
 Everything degrades gracefully — a field that can't be probed shows as
@@ -67,6 +69,10 @@ gpu_reserve_gb = 0.4    # per-GPU safety headroom inside predictions
 ram_reserve_gb = 4.0    # keep the OS breathing
 ollama_conf    = "/etc/ollama.conf"
 
+# observation providers for the LIVE/runtime monitor; planning, pulling
+# and verification remain ollama-specific
+runtime_providers = ["ollama", "llama.cpp"]
+
 # GPUs the probe can't see (remote rigs, what-if planning) — drawn on the
 # board, counted by the planner, never "measured" in verify/live
 [[extra_gpus]]
@@ -95,13 +101,41 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
 - **Digest** — per-model placement rows with ctx, VRAM/RAM pressure
   bars, headroom, `✓ tested on hardware` when the exact loadout+ctx was
   verified before, and collapsed warnings when many models offload.
-- **LIVE** — nav toggle that renders the board from real
-  `nvidia-smi` + `ollama ps` (4s poll). Read-only: **simulate this
-  state** captures the live set as an editable loadout; `×` on a card
-  or any edit exits live.
+- **LIVE** — nav toggle that renders the board from real runtime state
+  (4s poll): ollama through `/api/ps`, standalone llama.cpp servers via
+  `/proc` + their HTTP endpoints, all measured per-process with
+  nvidia-smi. Ollama cards can be unloaded with `×`; while the runner is
+  exiting the button is disabled and the card says **Stopping…**.
+  External llama.cpp cards are monitor-only (endpoint, pid, slots, ctx,
+  VRAM/RAM) because their lifecycle belongs to the launching process.
+  **simulate this state** captures the ollama-managed set as an editable
+  loadout; external servers stay outside the simulation as fixed system
+  occupancy.
 - **test on hardware** — runs the verify; unpulled models show an armed
   `↓ pull ≈N MiB` confirmation first, with live pull progress on the
   card, disk tile and machine disk.
+
+## Runtime monitoring
+
+Runtime observation is isolated behind `qfit/runtimes/` providers. The
+normalized object is a `RuntimeInstance`: identity, status, endpoint,
+context/slots, host RAM (PSS/RSS), measured VRAM per GPU, and whether
+the runtime supports unload. Providers are observation-only by design —
+ollama planning/pull/verify code does not need to know how llama.cpp was
+launched, and a future runtime can join the registry without changing
+the sizing model. Ollama rows also augment the `/api/ps` host share with
+measured runner RSS, because ps reports model/KV placement but not the
+runner's host-side runtime overhead.
+
+The llama.cpp provider scans `/proc` for `llama-server`, excludes
+ollama's private runners by parentage/executable path (even when both
+point at the same GGUF blob), measures CUDA bytes per pid, reads RSS/PSS
+from `/proc`, and enriches the row through `/health`, `/props`,
+`/v1/models`, and `/slots`. A `--api-key` present on the server command
+line is used for these local probes but never copied into the API
+payload. Health `503` is shown as **loading**; a zombie is **stopping**.
+llama.cpp has no model-unload API, so instances are intentionally
+monitor-only.
 
 ## CLI
 
@@ -131,9 +165,10 @@ Everything the UI uses: `GET /api/hw` (detected hardware + ollama env),
 `GET /api/models` (installed + `ps` state), `POST /api/plan`,
 `POST /api/verify`, `GET /api/verifications`, `GET|PUT|DELETE
 /api/loadouts`, `GET /api/registry/search|tags`, `POST /api/models/pull`,
-`GET /api/pulls`, `GET /api/events` (SSE: pull/verify progress),
-`GET /api/agent` (machine-readable manifest). All Bearer-authed —
-full reference in `AGENTS.md`.
+`GET /api/pulls`, `GET /api/runtime` (runtime-neutral resident model
+snapshot), `GET /api/events` (SSE: pull/verify progress), `GET
+/api/agent` (machine-readable manifest). All Bearer-authed — full
+reference in `AGENTS.md`.
 
 ## How the sizing works
 
@@ -186,6 +221,7 @@ faulted mmap — RSS is a lower bound that grows with real inference
 
 ```
 qfit/hw.py       hardware detect (nvidia-smi → rocm-smi → lspci, /proc, sysctl)
+qfit/runtimes/   observation providers: normalized ollama + llama.cpp residency
 qfit/ollama.py   ollama REST client (tags/show/ps/load/pull)
 qfit/registry.py ollama.com scrape (search + tags + detail)
 qfit/gguf.py     GGUF header + tensor-table parser, local & ranged remote
@@ -197,6 +233,7 @@ qfit/server.py   FastAPI REST + SSE, token auth, port 8401
 qfit/web/        vanilla JS/SVG UI (machine.js draws the computer,
                  app.js the palette/loadout/LIVE/inspectors)
 tests/shot.py    selenium screenshot harness (uv run python tests/shot.py)
+tests/test_runtimes.py  runtime-provider unit tests (uv run python -m unittest tests/test_runtimes.py)
 deploy/qfit.service  systemd user unit
 skills/quantfit/     agent playbook (SKILL.md)
 ```

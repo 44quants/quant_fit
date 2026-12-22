@@ -27,11 +27,11 @@ from pydantic import BaseModel
 from . import __version__, registry, sizing
 from .config import Config, ensure_token
 from .db import DB
-from .hw import (Gpu, Hardware, detect, ollama_server_env, runner_vram,
-                 runner_procs)
-from . import gguf
+from .hw import Gpu, Hardware, detect, ollama_server_env, runner_vram
 from .ollama import (OllamaClient, model_name_ok, registry_name, base_tag,
                      canon_name)
+from .runtimes import (RuntimeRegistry, OllamaRuntimeProvider,
+                       LlamaCppProvider)
 from . import resolve, verify as verify_mod
 from .verify import VerifyEvent
 
@@ -129,6 +129,18 @@ class State:
         self._hw: Hardware | None = None
         self._hw_ts = 0.0
         self._lock = threading.Lock()
+        self.ollama_runtime = OllamaRuntimeProvider(
+            self.ollama,
+            models_dir=lambda: self.hw().ollama_models_dir,
+            arch_lookup=lambda name: self.arch(name),
+            env_lookup=lambda: ollama_server_env(self.cfg.ollama_conf))
+        enabled = set(self.cfg.runtime_providers)
+        providers = []
+        if "ollama" in enabled:
+            providers.append(self.ollama_runtime)
+        if "llama.cpp" in enabled or "llamacpp" in enabled:
+            providers.append(LlamaCppProvider())
+        self.runtime_registry = RuntimeRegistry(providers)
 
     def hw(self, max_age: float = 10.0) -> Hardware:
         now = time.time()
@@ -220,51 +232,11 @@ class State:
                            ctx_cap=ctx_cap, resident=resident)
 
     def _runner_by_model(self, ps: list[dict]) -> dict[str, dict[int, float]]:
-        """canon_name → {gpu_idx: measured GiB}. Runner cmdline --model
-        blobs map exactly to manifests; unmapped rows fall back to a
-        ∝ size_vram split (foreign/unreadable manifests)."""
-        rows = runner_procs()
-        if not rows:
-            return {}
-        models_dir = self.hw().ollama_models_dir
-        blob2name: dict[str, str] = {}
-        for p in ps:
-            name = p.get("name") or ""
-            base, _, tag = name.partition(":")
-            layers = gguf.local_manifest_layers(base, tag or "latest",
-                                                models_dir)
-            pick = ([l for l in layers
-                     if "model" in l.get("mediaType", "")] or layers)
-            if pick:
-                dig = max(pick, key=lambda l: l.get("size", 0)) \
-                    .get("digest", "")
-                if dig:
-                    blob2name[dig.replace(":", "-")] = canon_name(name)
-        ps_tot = sum((p.get("size_vram") or 0) for p in ps) or 1
-        shares = {canon_name(p.get("name") or ""):
-                  (p.get("size_vram") or 0) / ps_tot for p in ps}
-        out: dict[str, dict[int, float]] = {n: {} for n in shares}
-        mapped: set[str] = set()
-        pending: list[dict] = []
-        for r in rows:
-            n = blob2name.get(r["blob"])
-            if n in shares:
-                out[n][r["index"]] = out[n].get(r["index"], 0) + r["gib"]
-                mapped.add(n)
-            elif n is None:
-                pending.append(r)
-            # blob maps to a model not in ps — teardown / foreign → sys
-        # unmapped rows (manifest unreadable, mid-load) → spread over the
-        # models not already exactly mapped; none left → stay 'sys'
-        rest = {n: w for n, w in shares.items() if n not in mapped}
-        rest_tot = sum(rest.values())
-        if rest_tot > 0:
-            rest = {n: w / rest_tot for n, w in rest.items()}
-        for r in pending:
-            for tn, w in rest.items():
-                out[tn][r["index"]] = out[tn].get(r["index"], 0) \
-                    + r["gib"] * w
-        return out
+        """canon_name → {gpu_idx: measured GiB} for ollama-owned runners."""
+        return self.ollama_runtime.runner_by_model(ps)
+
+    def runtime_snapshot(self, max_age: float | None = None) -> dict:
+        return self.runtime_registry.snapshot(max_age=max_age)
 
     def _resident(self, reqs: list[sizing.ModelReq]) -> dict[str, dict]:
         """reqs whose spec exactly matches a running ollama instance →
@@ -515,7 +487,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "GET|DELETE /api/verifications[/{id}]": "history",
                 "POST /api/models/{name}/load": "real load into ollama (blocks until ready)",
                 "POST /api/models/{name}/unload": "evict from VRAM",
-                "GET /api/ps": "resident models",
+                "GET /api/ps": "resident ollama models (raw)",
+                "GET /api/runtime": "runtime-neutral resident model snapshot "
+                                     "(ollama + discovered llama.cpp servers)",
                 "GET|PUT|DELETE /api/loadouts[/{name}]": "saved plans",
                 "GET /api/events": "SSE: pull/verify progress",
             },
@@ -581,49 +555,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except Exception as e:
             return JSONResponse({"error": f"ollama unreachable: {e}"}, 502)
         try:
-            ps = state.ollama.ps()
-            ps_names = {p.get("name") for p in ps} | \
-                       {registry_name(p.get("name") or "") for p in ps}
+            ps_rows = [i.to_dict() for i in state.ollama_runtime.instances()]
+            ps_names = {p.get("name") for p in ps_rows} | \
+                       {registry_name(p.get("name") or "") for p in ps_rows}
         except Exception:
-            ps_names = set()
+            ps_rows, ps_names = [], set()
         rows = [_model_row(m, ps_names) for m in tags]
-        env_cap = int((ollama_server_env(state.cfg.ollama_conf)
-                       .get("OLLAMA_CONTEXT_LENGTH") or 0))
-        by_model = state._runner_by_model(ps)
-        def _ps_row(p):
-            size, vram = p.get("size") or 0, p.get("size_vram") or 0
-            proc = p.get("processor")
-            if proc is None and size:
-                frac = vram / size
-                proc = "GPU" if frac >= 0.999 else "CPU" if frac <= 0.001 else \
-                    f"{round(frac*100)}% GPU"
-            # how the runner's allocated num_ctx was resolved:
-            # explicit request > Modelfile param > env cap > 4096 default,
-            # all clamped to the model's native context_length
-            ps_ctx = p.get("context_length") or 0
-            tag, native = "", 0
-            if ps_ctx:
-                try:
-                    a = state.arch(p.get("name") or "")
-                    native = a.get("ctx_native") or 0
-                    mf = a.get("ctx_modelfile") or 0
-                except Exception:
-                    mf = 0
-                if native and ps_ctx == native: tag = "native"
-                elif env_cap and ps_ctx == env_cap: tag = "env"
-                elif mf and ps_ctx == mf: tag = "modelfile"
-                elif ps_ctx == 4096 and not env_cap and not mf: tag = "default"
-                else: tag = "explicit"
-            meas = by_model.get(canon_name(p.get("name") or ""))
-            return {"name": p.get("name"), "size_gb": round(size/1024**3, 2),
-                    "vram_gb": round(vram/1024**3, 2),
-                    "vram_meas_gb": round(sum(meas.values()), 2) if meas
-                                    else None,
-                    "vram_per_gpu": meas or None,
-                    "context_length": p.get("context_length"),
-                    "ctx_tag": tag, "ctx_native": native,
-                    "processor": proc, "expires_at": p.get("expires_at")}
-        return {"models": rows, "ps": [_ps_row(p) for p in ps]}
+        return {"models": rows, "ps": ps_rows}
 
     @app.get("/api/models/{name:path}/arch")
     def model_arch(name: str, size_gb: float = 0.0,
@@ -644,6 +582,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             return {"models": state.ollama.ps()}
         except Exception as e:
             return JSONResponse({"error": str(e)}, 502)
+
+    @app.get("/api/runtime")
+    def runtime(refresh: bool = False):
+        """Runtime-neutral residency snapshot (ollama + local llama.cpp)."""
+        return state.runtime_snapshot(max_age=0 if refresh else None)
 
     # ---------------- registry
 

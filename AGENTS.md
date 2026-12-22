@@ -44,7 +44,8 @@ predicted `size_vram` vs `/api/ps`. It unloads afterwards unless --keep.
 ```bash
 TOKEN=$(cat ~/.config/quantfit/token); H="Authorization: Bearer $TOKEN"
 curl -H "$H" :8401/api/hw            # detected hardware + ollama env
-curl -H "$H" :8401/api/models        # palette: installed + arch info
+curl -H "$H" :8401/api/models        # palette: installed + normalized ollama ps rows
+curl -H "$H" :8401/api/runtime       # runtime-neutral live instances (ollama + llama.cpp)
 curl -H "$H" -X POST :8401/api/plan -d '{"models":[{"name":"llama3.1:8b","ctx":8192}]}'
 curl -H "$H" ':8401/api/resolve?name=smollm2:135m'   # remote GGUF probe
 curl -H "$H" ':8401/api/registry/search?q=qwen3'
@@ -85,10 +86,12 @@ ollama 0.40.21:
   `nvidia-smi --query-compute-apps` per-process rows for llama-server:
   `hw.runner_procs()` → `[{index, pid, gib, blob}]` where blob = the
   runner's `--model` cmdline arg; `runner_vram()` aggregates per GPU
-  (→ `runner_vram` in /api/hw). `State._runner_by_model(ps)` maps
-  blob→manifest model layer digest → `canon_name → {gpu: GiB}` —
-  EXACT per-model-per-GPU attribution (unmapped rows spread ∝ ps
-  shares over not-yet-mapped models, teardown → 'sys'). /api/models ps
+  (→ `runner_vram` in /api/hw). `qfit/runtimes/ollama.py` filters rows
+  to ollama-owned processes BEFORE blob mapping — standalone llama.cpp
+  can point at the exact same GGUF blob, so blob alone is not ownership
+  proof — then maps blob→manifest model layer digest →
+  `canon_name → {gpu: GiB}` (unmapped rows spread ∝ ps shares over
+  not-yet-mapped models, teardown → 'sys'). /api/models ps
   rows carry `vram_meas_gb` + `vram_per_gpu`; live bars/tiles/palette/
   unload dlg/GPU popup + plan_for's resident carve & release all use
   them (`psMeasuredVram` client-side). "sys" = non-runner bytes only.
@@ -117,6 +120,23 @@ CPU offload path ok.
 - Verify hardware etiquette: `qfit verify` queues loads serially and
   unloads after — but it still owns the GPUs while running; don't run
   quant_sieve/quant_flow jobs concurrently.
+- Runtime providers: `qfit/runtimes/` is observation-only. Normalized
+  `RuntimeInstance`s power `GET /api/runtime` + LIVE. `llamacpp.py`
+  scans /proc for standalone llama-server, probes /health + /props +
+  /v1/models + /slots (using a visible --api-key for auth, never copying
+  it into payloads), measures nvidia-smi VRAM per pid and RSS/PSS
+  from /proc; no unload control (process-owned lifecycle). The ollama
+  provider also measures runner RSS per pid (deduped across per-GPU
+  nvidia-smi rows); LIVE adds RSS beyond the ps host share as a `host`
+  segment, never as CPU-offload `weights`. Providers enabled by
+  config.toml `runtime_providers` (default ollama + llama.cpp).
+  Unit tests: `uv run python -m unittest -v tests/test_runtimes.py`.
+- Unload UX: ollama marks stopping by leaving ps `expires_at` in the
+  past (often while a generation is still in flight). The ollama
+  provider normalizes that as `status="stopping"`, `can_unload=false`;
+  app.js also keeps `S.busy[key]="stopping"` after a successful unload
+  call until the row disappears. The × is a disabled button in that
+  state and the chip reads `Stopping…` — preserve this behavior.
 - Selenium harness: `uv run python tests/shot.py [WxH] [scenario...]`
   → `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
   `WxH` sets the window size (e.g. `840x650`); scenarios incl.
@@ -151,7 +171,9 @@ CPU offload path ok.
   one rung; `.reverse()` would jump to 2048 (was a bug). `autoFitAll`
   = shrink-hog fixpoint + add-order restore pass.
 - Restart pattern: `pkill -f 'qfit [s]erve'` — a plain `qfit serve`
-  pattern self-matches the invoking shell's cmdline and kills it.
+  pattern self-matches the invoking shell's cmdline and kills it. Do
+  not put `uv run qfit serve` in the SAME shell command as the pkill;
+  that also self-matches. Kill exact pids or restart in separate calls.
 - Palette groups ctx variants by family stem (strip `-Nk` suffix);
   identical-weights variants (same size_gb+quant, e.g. qwen4-256k ≡
   qwen4-1m) collapse to ONE card — rep = largest ctx suffix, siblings

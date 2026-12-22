@@ -30,6 +30,8 @@ class Config:
     gpu_reserve_gb: float = 0.4      # per-GPU safety headroom inside predictions
     ram_reserve_gb: float = 4.0      # keep the OS breathing
     ollama_conf: str = "/etc/ollama.conf"
+    # observation providers enabled for LIVE/runtime monitoring
+    runtime_providers: list[str] = field(default_factory=lambda: ["ollama", "llama.cpp"])
 
 
 def load() -> Config:
@@ -49,6 +51,8 @@ def load() -> Config:
         cfg.gpu_reserve_gb = float(raw.get("gpu_reserve_gb", cfg.gpu_reserve_gb))
         cfg.ram_reserve_gb = float(raw.get("ram_reserve_gb", cfg.ram_reserve_gb))
         cfg.ollama_conf = raw.get("ollama_conf", cfg.ollama_conf)
+        if isinstance(raw.get("runtime_providers"), list):
+            cfg.runtime_providers = [str(x) for x in raw["runtime_providers"]]
         for g in raw.get("extra_gpus", []):
             try:
                 cfg.extra_gpus.append(GpuOverride(
