@@ -595,8 +595,19 @@ function renderPalette() {
       renderPalette();
     }));
     body.appendChild(srt);
+    const words = (S.palFilter || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (S.models.length > 12) {
+      const inp = H('input', 'pal-search');
+      inp.type = 'search';
+      inp.placeholder = `filter ${S.models.length} models…`;
+      inp.setAttribute('aria-label', 'filter installed models');
+      inp.value = S.palFilter || '';
+      inp.addEventListener('input', () => { S.palFilter = inp.value; renderPalette(); });
+      srt.after(inp);
+    }
     const groups = new Map();
     for (const m of S.models) {
+      if (S.models.length > 12 && !words.every(w => `${m.name} ${m.quant || ''}`.toLowerCase().includes(w))) continue;
       const f = fam(m.name);
       if (!groups.has(f)) groups.set(f, []);
       groups.get(f).push(m);
@@ -609,6 +620,7 @@ function renderPalette() {
       const ka = gkey(a[1]), kb = gkey(b[1]);
       return (typeof ka === 'string' ? ka.localeCompare(kb) : ka - kb) * dir;
     });
+    if (!sorted.length && words.length) body.appendChild(H('div', 'pal-hint', 'no model matches'));
     for (const [f, ms] of sorted) {
       // same weights, different baked ctx (qwen4-256k ≡ qwen4-1m) → ONE
       // card; distinct quants/sizes (smollm2 135m vs 360m) stay separate

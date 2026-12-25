@@ -705,3 +705,10 @@ body.offline #offline { display: block; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* The whole machine stays in view on any screen shape, but never shrinks
+   below what can be read: then the stage scrolls. */
+.stage-scroll { container-type: size; }
+.machine { flex: none; width: max(min(100cqw, 100cqh * var(--ar, 1.5)), min(100cqw, 820px)); }
+.pal-sort + .pal-search { margin-top: 6px; }
+@media (max-width: 720px) { .machine { width: 740px; } .stage { min-height: 520px; } }

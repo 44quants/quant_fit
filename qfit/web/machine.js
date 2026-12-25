@@ -120,6 +120,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const vh = gpuY0 + gpus.length * (gpuH + gpuGap) + 22;
   svg.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
   svg.dataset.vbH = vh;
+  svg.parentElement?.style.setProperty('--ar', (vw / vh).toFixed(4));   // lets CSS fit it to the stage
 
   const defs = el('defs', {}, svg);
   defs.innerHTML = `
