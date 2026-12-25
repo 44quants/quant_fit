@@ -2303,8 +2303,13 @@ async function route() {
   else viewFit(root);
 }
 
+let stream = null;
+window.addEventListener('pagehide', () => stream?.close());
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 function connectSse() {
-  const es = new EventSource('/api/events');
+  // A reload leaves the old stream open for a while. Six of those are all the
+  // connections a browser allows per host, and then every request hangs.
+  const es = stream = new EventSource('/api/events');
   es.onmessage = e => {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.kind === 'pull') {
