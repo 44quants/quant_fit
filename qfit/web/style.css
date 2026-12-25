@@ -280,9 +280,6 @@ button.lm-x:disabled:hover { color: var(--dim); border-color: transparent; }
 .mch-via { fill: #232b3a; }
 .mch-label { fill: var(--fg2); font-family: var(--mono); font-size: 11px; letter-spacing: .04em; }
 .mch-cap { fill: var(--dim); font-family: var(--mono); font-size: 10.5px; }
-.bus { stroke: var(--accent); stroke-width: 1.6; stroke-dasharray: 2 22; stroke-linecap: round; fill: none;
-  animation: bus linear infinite; filter: drop-shadow(0 0 3px var(--accent)); }
-@keyframes bus { to { stroke-dashoffset: -96; } }
 .mch-big { fill: var(--fg); font-family: var(--mono); font-size: 13px; font-weight: 600; }
 .mch-title { fill: var(--dim); font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; }
 .dev-frame { fill: #151a24; stroke: var(--line2); stroke-width: 1; rx: 8; }
@@ -293,9 +290,6 @@ button.lm-x:disabled:hover { color: var(--dim); border-color: transparent; }
 .seg-label { fill: rgba(255,255,255,.9); font-family: var(--mono); font-size: 10px; text-anchor: middle; pointer-events: none; }
 .bar-track { fill: #0d1016; stroke: var(--line); stroke-width: 1; }
 .fan { fill: #1b2230; stroke: var(--line2); }
-.fan .blades { fill: #2b3547; transform-box: fill-box; transform-origin: center; }
-.fan.on .blades { animation: fanspin 1.1s linear infinite; }
-@keyframes fanspin { to { transform: rotate(360deg); } }
 .pcie-notch { fill: #0d1016; stroke: var(--line); }
 .pulse-glow { animation: gpulse 2.2s ease-in-out infinite; }
 @keyframes gpulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }

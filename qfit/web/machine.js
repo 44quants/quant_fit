@@ -86,7 +86,28 @@ function flow(rect, key, axis, at, size) {
     { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
 }
 
+// Fans turn with GPU utilisation: still when idle, 720°/s flat out. Angle and
+// speed live outside the svg, so a redraw doesn't snap the blades back, and
+// the speed eases like a rotor with some weight. No loop while all are still.
+const fans = {};
+let fanFrame = 0;
+const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
+function turnFans(now, last = now) {
+  const dt = Math.min(.1, (now - last) / 1000);
+  let moving = false;
+  for (const f of Object.values(fans)) {
+    f.speed += (f.target - f.speed) * Math.min(1, dt * 1.5);
+    if (!f.target && f.speed < 2) f.speed = 0;
+    if (!f.target && !f.speed) continue;
+    moving = true;
+    f.angle = (f.angle + f.speed * dt) % 360;
+    for (const b of f.blades) b.setAttribute('transform', `rotate(${f.angle.toFixed(1)})`);
+  }
+  fanFrame = moving && !stillness.matches ? requestAnimationFrame(t => turnFans(t, now)) : 0;
+}
+
 export function drawMachine(svg, hw, slots, colors, opts = {}) {
+  if (!fanFrame) fanFrame = requestAnimationFrame(t => turnFans(t));
   svg.innerHTML = '';
   prevSegs = nextSegs; nextSegs = new Map();
   const gpus = slots.filter(s => s.kind === 'gpu');
@@ -365,8 +386,6 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     el('rect', { x: -6, y: -10, width: gpuW + 12, height: 5, rx: 2.5, class: 'pcie-notch' }, gg);
     const live = (hw.gpus || []).find(x => x.index === g.index) || {};
     const busy = (live.util_pct || 0) / 100;
-    if (busy > .02)    // tokens on the bus
-      el('path', { d: `M0 -7.5H${gpuW}`, class: 'bus', style: `animation-duration:${(1.4 - busy).toFixed(2)}s` }, gg);
     // card body
     el('rect', { x: 0, y: 0, width: gpuW, height: gpuH, rx: 10, fill: 'url(#card-g)', stroke: '#2f3a52', 'stroke-width': 1.2 }, gg);
     // PCIe connector tab on the left edge
@@ -404,11 +423,14 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     // three fans in the clear band between the top row (util strip /
     // model chips) and the VRAM bar — tops align with the chip row
     const fanY = 70;
+    const fan = fans[g.index] ||= { angle: 0, speed: 0 };
+    fan.target = busy > .02 ? 40 + 680 * busy : 0;
+    fan.blades = [];
     [gpuW * 0.23, gpuW * 0.335, gpuW * 0.44].forEach(fx => {
       const fg = el('g', { transform: `translate(${fx},${fanY})`, class: 'fan' + (hasModels ? ' on' : '') }, gg);
       el('circle', { r: 32, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
-      const blades = el('g', { class: 'blades',
-        style: `animation-duration:${(2.4 - 2 * busy).toFixed(2)}s` }, fg);
+      const blades = el('g', { transform: `rotate(${fan.angle.toFixed(1)})` }, fg);
+      fan.blades.push(blades);
       for (let b = 0; b < 7; b++) {
         el('path', { d: 'M0 0 C 7 -12 20 -14 27 -8 C 18 -6 9 -3 0 0 Z', fill: '#2b3547',
                      transform: `rotate(${b * 51.4})` }, blades);
