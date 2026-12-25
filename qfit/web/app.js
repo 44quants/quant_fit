@@ -1,7 +1,7 @@
 // QuantFit UI — model palette → machine → loadout → verify.
 // Dependency-free. Views: #/ (fit), #/verify.
-import { drawMachine, highlight, partFill, fmtSize, fmtSizeDec } from '/machine.js';
-import { esc, palette, helpSheet, typing, covered } from '/ui.js';
+import { drawMachine, highlight, partFill, fmtSize, fmtSizeDec } from './machine.js';
+import { esc, palette, helpSheet, typing, covered } from './ui.js';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
