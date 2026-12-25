@@ -113,8 +113,8 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
   `↓ pull ≈N MiB` confirmation first, with live pull progress on the
   card, disk tile and machine disk.
 
-- **Keys** — `ctrl k` jumps anywhere (add a model, load a loadout, open a
-  component) · `l` live · `f` fit · `v` verify · `o` optimize · `?` all of them.
+- **Keys** — `ctrl k` adds a model, opens a loadout or a view · `l` live or
+  simulate · `/` registry · `f` fit · `v` verify · `o` optimize · `?` all.
 
 ## Runtime monitoring
 
