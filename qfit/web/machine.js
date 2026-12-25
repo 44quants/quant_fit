@@ -426,6 +426,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const fan = fans[g.index] ||= { angle: 0, speed: 0 };
     fan.target = busy > .02 ? 40 + 680 * busy : 0;
     fan.blades = [];
+    const hub = hasModels ? colors[g.segments[0].model] || '#888' : '#39435a';   // first model on the card
     [gpuW * 0.23, gpuW * 0.335, gpuW * 0.44].forEach(fx => {
       const fg = el('g', { transform: `translate(${fx},${fanY})`, class: 'fan' + (hasModels ? ' on' : '') }, gg);
       el('circle', { r: 32, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
@@ -436,7 +437,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
                      transform: `rotate(${b * 51.4})` }, blades);
       }
       el('circle', { r: 7, fill: '#232b3a', stroke: '#39435a' }, fg);
-      el('circle', { r: 2.4, fill: hasModels ? 'var(--accent)' : '#39435a' }, fg);
+      el('circle', { r: 3.2, fill: hub }, fg);
     });
 
     // shroud header — one line: "GPU n  RTX 3090" left, "used / cap · pct" right
