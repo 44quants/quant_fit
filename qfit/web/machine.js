@@ -65,8 +65,30 @@ export function fmtSizeDec(gb) {
 // colors: model -> hex color
 // opts: {highlight: modelName|null, onSegHover(fn), onModelHover(fn)}
 
+// hover highlight without a redraw
+export function highlight(svg, name) {
+  svg?.querySelectorAll('.seg,.mchip').forEach(e => {
+    e.classList.toggle('hl', !!name && e.dataset.model === name);
+    e.classList.toggle('dimmed', !!name && e.dataset.model !== name);
+  });
+}
+
+// Memory flows: a segment slides from where it was in the last frame to
+// where it is now, a new one pours in from the left edge.
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let prevSegs = new Map(), nextSegs = new Map();
+function flow(rect, key, axis, at, size) {
+  nextSegs.set(key, [at, size]);
+  const [a0, s0] = prevSegs.get(key) || [at, 0];
+  if (calm.matches || (Math.abs(a0 - at) < .5 && Math.abs(s0 - size) < .5)) return;
+  const [p, d] = axis === 'x' ? ['x', 'width'] : ['y', 'height'];
+  rect.animate([{ [p]: `${a0}px`, [d]: `${s0}px` }, { [p]: `${at}px`, [d]: `${size}px` }],
+    { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' });
+}
+
 export function drawMachine(svg, hw, slots, colors, opts = {}) {
   svg.innerHTML = '';
+  prevSegs = nextSegs; nextSegs = new Map();
   const gpus = slots.filter(s => s.kind === 'gpu');
   const ram = slots.find(s => s.kind === 'ram');
   const hl = opts.highlight || null;
@@ -107,9 +129,6 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   for (let i = 0; i < 14; i++) {
     const y = 40 + i * ((vh - 80) / 13);
     el('path', { d: `M 700 ${y} h ${(i % 3) * 40 + 30} v 8 h 60`, class: 'mch-trace' }, board);
-  }
-  for (let i = 0; i < 26; i++) {
-    el('circle', { cx: 30 + (i % 9) * 72, cy: 30 + Math.floor(i / 9) * ((vh - 60) / 2.2), r: 1.4, class: 'mch-via' }, board);
   }
   const title = hw.os_name ? `${hw.os_name}` : 'this machine';
   txt(board, 28, 34, title.toUpperCase(), 'mch-title');
@@ -219,6 +238,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         x: x + 1, y: y + 0.4, width: dimmW - 2, height: Math.max(0, h - 0.8), rx: 1.5,
         class: 'seg' + segCls(s, hl), fill, opacity: .85,
         'data-model': s.model || '', 'data-part': s.part || '' }, stack);
+      flow(r, `d${i}|${s.model}|${s.part}`, 'y', y + 0.4, Math.max(0, h - 0.8));
       // the same (model,part) slice exists on every stick — light them as one
       const group = on => dimmBank.querySelectorAll('.seg').forEach(q =>
         q.classList.toggle('dhl', on && q.dataset.model === s.model && q.dataset.part === s.part));
@@ -312,7 +332,14 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   clickable(psu, { kind: 'psu' });
   el('rect', { x: 0, y: 0, width: rcW, height: psuH, rx: 8, class: 'dev-frame' }, psu);
   txt(psu, 16, 24, 'PSU', 'mch-title');
-  txt(psu, 16, 44, 'powering the fit', 'mch-cap');
+  const watts = (hw.gpus || []).reduce((a, g) => a + (g.power_w || 0), 0);
+  const limit = (hw.gpus || []).reduce((a, g) => a + (g.power_limit_w || 0), 0);
+  if (watts) {
+    txt(psu, 16, 42, `${watts.toFixed(0)} W`, 'mch-big');
+    txt(psu, 70, 42, `of ${limit.toFixed(0)} W`, 'mch-cap');
+    el('rect', { x: 16, y: 49, width: 130, height: 3, rx: 1.5, class: 'bar-track' }, psu);
+    el('rect', { x: 16, y: 49, width: Math.min(130, 130 * watts / (limit || watts)), height: 3, rx: 1.5, fill: 'var(--accent)' }, psu);
+  } else txt(psu, 16, 44, 'powering the fit', 'mch-cap');
   // kettle-plug inlet + fan grille — PSU hardware cues
   el('rect', { x: rcW - 62, y: 18, width: 18, height: 26, rx: 3, fill: '#1b2230', stroke: '#2a3347' }, psu);
   el('rect', { x: rcW - 57, y: 24, width: 3, height: 6, rx: 1, fill: '#39435a' }, psu);
@@ -336,6 +363,10 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     clickable(gg, { kind: 'gpu', index: g.index });
     // PCIe slot line above the card
     el('rect', { x: -6, y: -10, width: gpuW + 12, height: 5, rx: 2.5, class: 'pcie-notch' }, gg);
+    const live = (hw.gpus || []).find(x => x.index === g.index) || {};
+    const busy = (live.util_pct || 0) / 100;
+    if (busy > .02)    // tokens on the bus
+      el('path', { d: `M0 -7.5H${gpuW}`, class: 'bus', style: `animation-duration:${(1.4 - busy).toFixed(2)}s` }, gg);
     // card body
     el('rect', { x: 0, y: 0, width: gpuW, height: gpuH, rx: 10, fill: 'url(#card-g)', stroke: '#2f3a52', 'stroke-width': 1.2 }, gg);
     // PCIe connector tab on the left edge
@@ -346,7 +377,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
 
     const hasModels = g.segments.length > 0;
     // SM utilisation gauge — top-left corner, mirrors the CPU bar
-    const hwg = (hw.gpus || []).find(x => x.index === g.index);
+    const hwg = live;
     if (hwg && hwg.util_pct != null) {
       const uF = Math.min(1, hwg.util_pct / 100);
       const uC = uF > .85 ? 'var(--red)' : uF > .6 ? 'var(--yellow)' : 'var(--accent)';
@@ -367,13 +398,17 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
       ug.addEventListener('mousemove', uhov);
       ug.addEventListener('mouseleave', uhov);
     }
+    const vitals = [live.temp_c != null && `${live.temp_c.toFixed(0)}°C`,
+                    live.power_w != null && `${live.power_w.toFixed(0)} W`].filter(Boolean).join(' · ');
+    if (vitals) txt(gg, 20, 52, vitals, 'mch-cap');
     // three fans in the clear band between the top row (util strip /
     // model chips) and the VRAM bar — tops align with the chip row
     const fanY = 70;
     [gpuW * 0.23, gpuW * 0.335, gpuW * 0.44].forEach(fx => {
       const fg = el('g', { transform: `translate(${fx},${fanY})`, class: 'fan' + (hasModels ? ' on' : '') }, gg);
       el('circle', { r: 32, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
-      const blades = el('g', { class: 'blades' }, fg);
+      const blades = el('g', { class: 'blades',
+        style: `animation-duration:${(2.4 - 2 * busy).toFixed(2)}s` }, fg);
       for (let b = 0; b < 7; b++) {
         el('path', { d: 'M0 0 C 7 -12 20 -14 27 -8 C 18 -6 9 -3 0 0 Z', fill: '#2b3547',
                      transform: `rotate(${b * 51.4})` }, blades);
@@ -458,16 +493,18 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         class: 'seg' + segCls(s, hl),
         fill, 'data-model': s.model || '',
       }, segG);
+      flow(r, `g${g.index}|${s.model}|${s.part}`, 'x', bx + bw * acc / total, w);
       r.addEventListener('mouseenter', e => segHover(e, s, `GPU ${g.index}`));
       r.addEventListener('mousemove', e => segHover(e, s, `GPU ${g.index}`));
       r.addEventListener('mouseleave', e => segHover(e, s, `GPU ${g.index}`));
-      if (w > 62 && s.gb > 0.3) {
+      if (w > 40) {
         const first = s.model && !segs.slice(0, segs.indexOf(s)).some(p => p.model === s.model);
         const lbl = s.model
           ? (first ? `${(opts.displayName || (n => n.split(':')[0].split('/').pop()))(s.model)} ${fmtSize(s.gb)}`
                    : `${s.part} ${fmtSize(s.gb)}`)
           : `sys ${fmtSize(s.gb)}`;
-        const t = txt(segG, bx + bw * acc / total + w / 2, by + bh / 2 + 3, lbl, 'seg-label', 'middle');
+        const fits = [lbl, lbl.replace(/ [\d.]+ [GM]iB$/, ''), fmtSize(s.gb), ''].find(x => x.length * 6.2 < w - 6);
+        const t = txt(segG, bx + bw * acc / total + w / 2, by + bh / 2 + 3.5, fits, 'seg-label', 'middle');
         t.style.fill = s.model ? inkFor(fill) : 'rgba(255,255,255,.55)';
       }
       acc += s.gb;
@@ -475,7 +512,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     // "free" remainder text inside the bar if there's room
     const free = g.capacity_gb - g.system_gb - g.used_gb;
     const freeW = bw * free / total;
-    if (freeW > 50) {
+    if (freeW > 84) {
       txt(segG, bx + bw * acc / total + freeW / 2, by + bh / 2 + 3,
           `${fmtSize(free)} free`, 'seg-label').style.fill = 'rgba(160,170,190,.4)';
     }

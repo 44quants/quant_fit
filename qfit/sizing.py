@@ -1,6 +1,6 @@
 """Sizing engine — how big a model is in memory, and where it lands.
 
-Calibrated against ollama 0.40.21 on 2× RTX 3090 (2026-12-08), matching the
+Calibrated against ollama 0.40.21 and 0.40.25 on 2× RTX 3090, matching the
 llama.cpp memory anatomy seen in `journalctl -u ollama`:
 
     size_vram ≈ model buffers + KV buffers + rotation + compute reserve
@@ -13,11 +13,11 @@ llama.cpp memory anatomy seen in `journalctl -u ollama`:
               ctx-scaling KV; recurrent layers get a fixed state buffer
               (~inner_size×state_size×4B each). Sliding-window archs cap
               sliding layers at their window.
-- compute   — llama.cpp graph reserve per device. Empirical: base grows
-              slowly to ~32k ctx, then a ctx² term dominates the
-              attention tiling worst case.
-- host side — CUDA_Host compute (~0.4× the device compute) + CPU_Mapped
-              model stub (~0.28 GiB) live in RAM, not VRAM.
+- compute   — llama.cpp graph reserve per device: masks and activations,
+              all proportional to the ubatch ollama picks from the context.
+              Linear in ctx; the jumps are ubatch steps and the 4× masks of
+              a multi-GPU pipeline.
+- host side — the staged masks + ~1.1 GiB of runner/CUDA runtime in RAM.
 
 Placement mimics the ollama scheduler with OLLAMA_SCHED_SPREAD=false:
 single GPU if predicted + headroom fits → else spread across GPUs ∝ free
@@ -42,16 +42,18 @@ KV_ELEM_BYTES = {
     "iq4_nl": 0.5625,
 }
 
-# per-device compute reserve, fitted on llama3.1:8b (2026-12-08):
-#   8k→248MiB 16k→264 32k→296 64k→720 128k→~2960   (MiB)
-# base term: ~220 + 2.5 MiB per 1024 ctx tokens; tail: c·ctx² kicks in ~>48k
-COMPUTE_BASE_MIB = 200.0
-COMPUTE_LIN_PER_TOK = 60.0 / 32768          # MiB per token (~2.4 MiB / 1k ctx)
-COMPUTE_QUAD = 1.72e-7                       # MiB per token²  (emb≈4096 ref)
+# llama.cpp's compute graph, in units it actually allocates (ollama 0.40.25,
+# buffer lines in the journal, llama/qwen35/bielik/smollm2, 2k…256k ctx):
+#   E    = ubatch × emb × 4 B       activations, f32
+#   F    = ubatch × ff × 4 B        the feed-forward hidden state
+#   mask = ubatch × ctx × 2 B       attention mask, f16
+#   K    = ctx × kv_heads × head_dim × 4 B    one layer's keys, dequantized
+# one GPU:  mask + max(3E + 3F, K + 5E)      → within 1 MiB on llama archs
+# split:  4·mask + max(3E + 3F, K + 10E)     → pipeline parallelism keeps 4 inputs
+SPLIT_COPIES = 4
 ROTATION_MIB = 2.5
 OUTPUT_HOST_MIB = 0.5
-HOST_COMPUTE_SHARE = 0.38                    # host compute ≈ 38% of Σ device
-CPU_MAPPED_GIB = 0.28                        # mmap'd model stub always in RAM
+RUNNER_RSS_GIB = 1.1                         # llama-server + CUDA runtime, any model
 AUX_BUFFER_GIB = 0.2                         # draft/mmproj own compute+KV buffers
 DRAFT_COMPUTE_MIB_PER_TOK = 4.7e-3           # MTP/draft runner compute ≈ ctx-scaling (1.2 GiB @262k measured)
 SCHED_MIN_HEADROOM_GIB = 0.45                # ollama's per-GPU "minimum" margin
@@ -82,6 +84,7 @@ class ModelReq:
     head_dim: int = 0                 # per-token dim on full-attn layers
     swa_head_dim: int = 0             # dim on sliding layers (0 = same)
     emb: int = 0
+    ff: int = 0                       # feed-forward width (0 = unknown)
     ctx_native: int = 0
     sliding_window: int = 0
     arch: str = ""
@@ -106,18 +109,30 @@ def kv_cache_gb(m: ModelReq, ctx: int | None = None,
     return (full + swa) * eb * m.parallel / GiB
 
 
-def device_compute_gb(m: ModelReq, ctx: int | None = None) -> float:
+def ubatch(m: ModelReq, ctx: int) -> int:
+    """The batch ollama picks for a context. Speculative (MTP/draft) models
+    stay at 512; observed 1024 once at 100k, so this errs on the big side."""
+    if m.draft_layers or ctx <= 4096:
+        return 512
+    return 1024 if ctx < 65536 else 2048
+
+
+def _graph_mib(m: ModelReq, ctx: int) -> tuple[float, float, float, float]:
+    """(mask, E, F, K) of the compute graph, MiB."""
+    ub, mib = ubatch(m, ctx), 1024 * 1024
+    emb = m.emb or 4096
+    return (ub * ctx * 2 / mib, ub * emb * 4 / mib, ub * (m.ff or 3.5 * emb) * 4 / mib,
+            ctx * m.kv_heads * m.head_dim * 4 / mib if m.attn_layers else 0.0)
+
+
+def device_compute_gb(m: ModelReq, ctx: int | None = None, split: bool = False) -> float:
     """llama.cpp compute reserve per participating GPU."""
-    ctx = ctx if ctx is not None else m.ctx
-    emb_scale = max(0.3, (m.emb or 4096) / 4096)
-    # the ctx² attention-tiling term only applies to layers that attend
-    # over the context — recurrent/SSM layers hold fixed-size state
-    # (qwen35@262k: predicted 14.4 GiB/GPU unscaled vs 2.2 measured)
-    ctx_share = min(1.0, (m.attn_layers + m.swa_layers)
-                    / m.layers) if m.layers else 1.0
-    mib = max(COMPUTE_BASE_MIB + COMPUTE_LIN_PER_TOK * ctx * emb_scale,
-              COMPUTE_QUAD * emb_scale * ctx * ctx * ctx_share)
-    return mib / 1024
+    mask, e, f, k = _graph_mib(m, ctx if ctx is not None else m.ctx)
+    if m.recurrent_layers:          # hybrids keep a few more activations around
+        mine = k + (14 if split else 11) * e
+    else:
+        mine = k + (10 if split else 5) * e
+    return ((SPLIT_COPIES if split else 1) * mask + max(3 * e + 3 * f, mine)) / 1024
 
 
 def aux_gb(m: ModelReq) -> float:
@@ -132,13 +147,17 @@ def aux_gb(m: ModelReq) -> float:
     return m.extra_gb + AUX_BUFFER_GIB + draft_kv + draft_cmp
 
 
-def host_compute_gb(m: ModelReq) -> float:
-    return HOST_COMPUTE_SHARE * device_compute_gb(m) + OUTPUT_HOST_MIB / 1024
+def host_compute_gb(m: ModelReq, split: bool = False) -> float:
+    """Pinned host buffers: the same masks, staged in RAM."""
+    mask, e, _, _ = _graph_mib(m, m.ctx)
+    mib = SPLIT_COPIES * mask + 11 * e if split else mask + 5 * e
+    return (mib + OUTPUT_HOST_MIB) / 1024
 
 
-def total_gb(m: ModelReq) -> float:
+def total_gb(m: ModelReq, gpus: int = 1) -> float:
+    """Everything the model takes; each GPU of a split holds its own graph."""
     return (m.weights_gb + aux_gb(m) + kv_cache_gb(m) + m.ssm_state_gb
-            + device_compute_gb(m) + ROTATION_MIB / 1024)
+            + gpus * (device_compute_gb(m, split=gpus > 1) + ROTATION_MIB / 1024))
 
 
 # ------------------------------------------------------------------ plan
@@ -179,11 +198,18 @@ def _place_full(m: ModelReq, slot: Slot) -> None:
     _add(slot, m.name, "compute", device_compute_gb(m) + ROTATION_MIB / 1024)
 
 
-def _spread_usable(m: ModelReq, gslots: list[Slot]) -> tuple[list[Slot], float]:
+def _split_compute(m: ModelReq, gslots: list[Slot], pipeline: bool = True) -> float:
+    # the four-copy pipeline only exists with every layer on ≥ 2 GPUs
+    return (device_compute_gb(m, split=pipeline and len(gslots) > 1)
+            + ROTATION_MIB / 1024)
+
+
+def _spread_usable(m: ModelReq, gslots: list[Slot],
+                   pipeline: bool = True) -> tuple[list[Slot], float]:
     """Slots that can hold this model's compute copy + scheduler margin,
     and their summed allocatable free space (net of the aux reservation —
     the mmproj/draft blob rides the roomiest GPU whole)."""
-    c = device_compute_gb(m) + ROTATION_MIB / 1024
+    c = _split_compute(m, gslots, pipeline)
     usable = [s for s in gslots
               if s.free_gb - c - SCHED_MIN_HEADROOM_GIB > 0.05]
     room = {s.index: s.free_gb - c - SCHED_MIN_HEADROOM_GIB for s in usable}
@@ -193,10 +219,11 @@ def _spread_usable(m: ModelReq, gslots: list[Slot]) -> tuple[list[Slot], float]:
     return usable, sum(room.values())
 
 
-def _place_spread(m: ModelReq, usable: list[Slot], frac: float) -> None:
+def _place_spread(m: ModelReq, usable: list[Slot], frac: float) -> float:
     """Spread `frac` of the model's layers over usable slots ∝ free space
-    (each keeps the scheduler margin — never fills a GPU to 100%)."""
-    c = device_compute_gb(m) + ROTATION_MIB / 1024   # each device holds a copy
+    (each keeps the scheduler margin — never fills a GPU to 100%).
+    Returns the compute reserve all of them hold together."""
+    c = _split_compute(m, usable, frac >= 0.999)     # each device holds a copy
     aux_slot = max(usable, key=lambda s: s.free_gb) \
         if aux_gb(m) > 0.01 and frac > 0 else None
     room = {}
@@ -207,7 +234,7 @@ def _place_spread(m: ModelReq, usable: list[Slot], frac: float) -> None:
         room[s.index] = max(0.0, r)
     free_total = sum(room.values())
     if free_total <= 0:
-        return
+        return 0.0
     w = _gpu_weights(m) * frac
     k = (kv_cache_gb(m) + m.ssm_state_gb) * frac
     for s in usable:
@@ -217,11 +244,11 @@ def _place_spread(m: ModelReq, usable: list[Slot], frac: float) -> None:
         _add(s, m.name, "compute", c)
     if aux_slot is not None:
         _add(aux_slot, m.name, "aux", aux_gb(m))
+    return c * len(usable)
 
 
 def plan(models: list[ModelReq], hw: Hardware,
          gpu_reserve_gb: float = 0.4, ram_reserve_gb: float = 4.0,
-         ctx_cap: int = 0,
          resident: dict[str, dict] | None = None) -> dict:
     """Pack requested models onto the hardware, ollama-scheduler style.
 
@@ -285,9 +312,6 @@ def plan(models: list[ModelReq], hw: Hardware,
             })
             continue
         warnings = []
-        if ctx_cap and m.ctx > ctx_cap:
-            warnings.append(f"ctx {m.ctx:,} > server OLLAMA_CONTEXT_LENGTH — clamped to {ctx_cap:,}")
-            m = ModelReq(**{**m.__dict__, "ctx": ctx_cap})
         if m.ctx_native and m.ctx > m.ctx_native:
             warnings.append(f"ctx {m.ctx:,} exceeds native window {m.ctx_native:,} — clamped")
             m = ModelReq(**{**m.__dict__, "ctx": m.ctx_native})
@@ -296,12 +320,12 @@ def plan(models: list[ModelReq], hw: Hardware,
         # estimate: full weight bytes (CPU-mapped tensors included) and KV
         # priced at f16 regardless of OLLAMA_KV_CACHE_TYPE. Verified:
         # qwen4exp@8k splits across both 3090s although only 21.5 GiB lands
-        # on metal; llama3.1@128k-q8 splits because predicted f16 KV ~17 GiB.
+        # on metal; llama3.1@128k-q8 splits because 16 GiB of f16 KV plus the
+        # pipeline's own compute cost would not fit one card.
         decision_need = (_gpu_weights(m) + m.cpu_weights_gb + aux_gb(m)
                          + kv_cache_gb(m, kv_type="f16")
-                         + m.ssm_state_gb + device_compute_gb(m)
-                         + ROTATION_MIB / 1024)
-        placement = ""
+                         + m.ssm_state_gb + _split_compute(m, gslots))
+        placement, compute, split = "", device_compute_gb(m), False
         if gslots:
             best = max(gslots, key=lambda s: s.free_gb)
             if (m.offload >= 1.0 and
@@ -316,13 +340,18 @@ def plan(models: list[ModelReq], hw: Hardware,
                             + m.ssm_state_gb)
                 frac = min(m.offload, avail / layer_gb) \
                     if layer_gb > 0 else 0.0
+                if frac < 0.999:          # offloading: no pipeline, smaller graphs
+                    usable, avail = _spread_usable(m, gslots, pipeline=False)
+                    frac = min(m.offload, avail / layer_gb, 0.998) \
+                        if layer_gb > 0 else 0.0
                 if frac >= 0.999:
-                    _place_spread(m, usable, 1.0)
+                    compute = _place_spread(m, usable, 1.0)
+                    split = len(usable) > 1
                     placement = (f"gpu{usable[0].index}" if len(usable) == 1
                                  else "split " + "+".join(
                                      f"gpu{s.index}" for s in usable))
                 elif frac > 0.005:
-                    _place_spread(m, usable, frac)
+                    compute = _place_spread(m, usable, frac)
                     rest = 1 - frac
                     _add(ram, m.name, "weights", _gpu_weights(m) * rest)
                     _add(ram, m.name, "kv", kv_cache_gb(m) * rest)
@@ -336,7 +365,7 @@ def plan(models: list[ModelReq], hw: Hardware,
                     placement = "cpu only"
                     warnings.append("no GPU room — runs entirely on CPU")
             # host-side buffers + CPU-mapped weight tensors live in RAM
-            _add(ram, m.name, "host", host_compute_gb(m) + CPU_MAPPED_GIB)
+            _add(ram, m.name, "host", host_compute_gb(m, split) + RUNNER_RSS_GIB)
             if m.cpu_weights_gb > 0.01:
                 _add(ram, m.name, "experts", m.cpu_weights_gb)
                 warnings.append(
@@ -363,8 +392,8 @@ def plan(models: list[ModelReq], hw: Hardware,
             "aux_gb": round(aux_gb(m), 2),
             "kv_gb": round(kv_cache_gb(m), 2),
             "state_gb": round(m.ssm_state_gb, 2),
-            "compute_gb": round(device_compute_gb(m) + ROTATION_MIB / 1024, 2),
-            "total_gb": round(need, 2),
+            "compute_gb": round(compute, 2),
+            "total_gb": round(need - device_compute_gb(m) - ROTATION_MIB / 1024 + compute, 2),
             "placement": placement, "downloaded": m.downloaded,
             "download_gb": round(m.download_gb, 1), "warnings": warnings,
             "arch": m.arch, "quant": m.quant, "layers": m.layers,

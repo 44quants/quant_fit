@@ -29,8 +29,14 @@ class DB:
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.executescript(SCHEMA)
             self._db.commit()
+
+    def _all(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:         # one connection, many request threads
+            return self._db.execute(sql, args).fetchall()
 
     def add_verification(self, plan: dict, results: dict) -> int:
         with self._lock:
@@ -41,19 +47,20 @@ class DB:
             return cur.lastrowid
 
     def verifications(self, limit: int = 100) -> list[dict]:
-        rows = self._db.execute(
+        rows = self._all(
             "SELECT id, ts, plan_json, results_json FROM verifications "
-            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            "ORDER BY id DESC LIMIT ?", (limit,))
         return [{"id": r["id"], "ts": r["ts"],
                  "plan": json.loads(r["plan_json"]),
                  "results": json.loads(r["results_json"])} for r in rows]
 
     def verification(self, vid: int) -> dict | None:
-        r = self._db.execute(
+        rows = self._all(
             "SELECT id, ts, plan_json, results_json FROM verifications WHERE id=?",
-            (vid,)).fetchone()
-        if not r:
+            (vid,))
+        if not rows:
             return None
+        r = rows[0]
         return {"id": r["id"], "ts": r["ts"],
                 "plan": json.loads(r["plan_json"]),
                 "results": json.loads(r["results_json"])}
@@ -75,8 +82,8 @@ class DB:
             self._db.commit()
 
     def loadouts(self) -> list[dict]:
-        rows = self._db.execute(
-            "SELECT name, spec_json, updated FROM loadouts ORDER BY name").fetchall()
+        rows = self._all(
+            "SELECT name, spec_json, updated FROM loadouts ORDER BY name")
         return [{"name": r["name"], "spec": json.loads(r["spec_json"]),
                  "updated": r["updated"]} for r in rows]
 

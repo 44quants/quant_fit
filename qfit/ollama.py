@@ -113,15 +113,18 @@ class OllamaClient:
             raise OllamaError(f"load failed HTTP {r.status_code}: {r.text[:300]}")
         return r.json()
 
-    def unload(self, model: str) -> None:
+    def unload(self, model: str) -> bool:
+        """Evict now. True when the server accepted it."""
+        ok = False
         for url in ("/api/generate", "/api/chat"):
             try:
                 body = ({"model": model, "prompt": "", "keep_alive": 0, "stream": False}
                         if url == "/api/generate"
                         else {"model": model, "messages": [], "keep_alive": 0, "stream": False})
-                self._client.post(url, json=body, timeout=15)
-            except Exception:
+                ok |= self._client.post(url, json=body, timeout=15).is_success
+            except httpx.HTTPError:
                 pass
+        return ok
 
     def pull(self, name: str,
              on_progress: Callable[[dict], None] | None = None) -> None:
@@ -146,7 +149,10 @@ class OllamaClient:
             raise OllamaError("pull stream ended without success status")
 
     def delete(self, model: str) -> None:
-        self._client.request("DELETE", "/api/delete", json={"model": model}, timeout=30)
+        r = self._client.request("DELETE", "/api/delete", json={"model": model}, timeout=30)
+        if r.status_code == 404:
+            raise OllamaError(f"model '{model}' not found")
+        r.raise_for_status()
 
 
 # ------------------------------------------------------------ name utils

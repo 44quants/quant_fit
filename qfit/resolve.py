@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,10 @@ from . import gguf
 from .config import load
 from .ollama import OllamaClient, base_tag, registry_name
 from .sizing import ModelReq
+
+
+CACHE_V = 3        # bump when meta_to_arch output changes meaning
+CACHE_DAYS = 7
 
 
 def _cache_path(name: str, tag: str) -> Path:
@@ -33,7 +38,7 @@ def local_arch(name: str, ollama: OllamaClient,
     weights_gb = (tags_entry or {}).get("size", 0) / gguf.GiB
     show = ollama.show(name)
     meta = _meta_from_show(show)
-    mf_ctx = re.search(r"(?m)\bnum_ctx\s+(\d+)", show.get("parameters") or "")
+    mf_ctx = re.search(r"(?m)^\s*num_ctx\s+([\d.eE+]+)", show.get("parameters") or "")
     name_only, _, tag = name.partition(":")
     tag = tag or "latest"
     # MoE/PLE? then we need the tensor table from the local blob — some
@@ -44,8 +49,7 @@ def local_arch(name: str, ollama: OllamaClient,
         bp = gguf.local_blob_path(name_only, tag, models_dir)
         if bp:
             try:
-                full = gguf.read_local_meta(bp, want_tensors=True)
-                meta["__tensors__"] = full.get("__tensors__")
+                meta["__tensors__"] = gguf.local_tensors(bp)
             except OSError:
                 pass
     # mmproj (vision/audio) + speculative draft blobs ride the same tag and
@@ -59,7 +63,7 @@ def local_arch(name: str, ollama: OllamaClient,
     det = (tags_entry or {}).get("details") or {}
     a["quant"] = det.get("quantization_level") or ""
     a["param_label"] = a["param_label"] or det.get("parameter_size") or ""
-    a["ctx_modelfile"] = int(mf_ctx.group(1)) if mf_ctx else 0
+    a["ctx_modelfile"] = int(float(mf_ctx.group(1))) if mf_ctx else 0  # 1.048576e+06
     return a
 
 
@@ -67,13 +71,15 @@ def remote_arch(name: str, tag: str, size_gib: float = 0.0,
                 use_cache: bool = True) -> dict[str, Any]:
     """Fetch the GGUF header for a registry tag (cached on disk)."""
     cp = _cache_path(name, tag)
-    if use_cache and cp.exists():
+    if use_cache:
         try:
-            d = json.loads(cp.read_text())
-            if size_gib:
-                d["weights_gb"] = size_gib
-            return d
-        except (json.JSONDecodeError, OSError):
+            # tags move (":latest" most of all) — a week-old header may
+            # describe a different model
+            if time.time() - cp.stat().st_mtime < CACHE_DAYS * 86400:
+                d = json.loads(cp.read_text())
+                if d.get("cache_v") == CACHE_V:
+                    return d
+        except (ValueError, OSError):
             pass
     try:
         info = gguf.manifest_layers(name, tag)
@@ -83,9 +89,11 @@ def remote_arch(name: str, tag: str, size_gib: float = 0.0,
     except Exception as e:
         raise ValueError(f"{name}:{tag} not resolvable — "
                          f"{str(e).splitlines()[0][:160]}") from e
-    a = gguf.meta_to_arch(meta, size_gib or blob_gb, registry_name(name),
-                          extra_gb=extra_gb)
-    a["weights_gb"] = size_gib or blob_gb
+    # meta_to_arch wants the whole tag and takes the projector/draft blobs
+    # out again; the listed tag size is only a fallback
+    a = gguf.meta_to_arch(meta, blob_gb + extra_gb if blob_gb else size_gib,
+                          registry_name(name), extra_gb=extra_gb)
+    a["cache_v"] = CACHE_V
     try:
         cp.parent.mkdir(parents=True, exist_ok=True)
         cp.write_text(json.dumps(a))
@@ -95,10 +103,16 @@ def remote_arch(name: str, tag: str, size_gib: float = 0.0,
 
 
 def to_req(spec: dict, arch: dict, server_kv: str = "q8_0",
-           default_ctx: int = 8192) -> ModelReq:
-    ctx = int(spec.get("ctx") or arch.get("ctx_native") or default_ctx)
+           server_ctx: int = 0) -> ModelReq:
+    """No explicit ctx → what the server would pick: Modelfile num_ctx, then
+    OLLAMA_CONTEXT_LENGTH, never past the native window. With neither set,
+    size for the full native window (ollama's own fallback depends on VRAM)."""
+    native = int(arch.get("ctx_native") or 0)
+    ctx = int(spec.get("ctx") or 0)
     if ctx <= 0:
-        ctx = default_ctx
+        ctx = int(arch.get("ctx_modelfile") or 0) or server_ctx or native or 8192
+        if native:
+            ctx = min(ctx, native)
     return ModelReq(
         name=spec.get("name") or arch["name"],
         ctx=ctx,
@@ -120,6 +134,7 @@ def to_req(spec: dict, arch: dict, server_kv: str = "q8_0",
         head_dim=int(arch.get("head_dim") or 0),
         swa_head_dim=int(arch.get("swa_head_dim") or 0),
         emb=int(arch.get("emb") or 0),
+        ff=int(arch.get("ff") or 0),
         ctx_native=int(arch.get("ctx_native") or 0),
         sliding_window=int(arch.get("sliding_window") or 0),
         arch=arch.get("arch") or "",

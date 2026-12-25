@@ -1,13 +1,22 @@
-"""Config — ~/.config/quantfit/config.toml + shared dirs."""
+"""Config — $XDG_CONFIG_HOME/quantfit/config.toml + shared dirs."""
 from __future__ import annotations
 
+import os
 import secrets
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DATA_DIR = Path("~/.local/share/quantfit").expanduser()
-CONF_DIR = Path("~/.config/quantfit").expanduser()
+
+def _xdg(var: str, default: str) -> Path:
+    # the spec says relative values are invalid and must be ignored
+    raw = os.environ.get(var, "")
+    return Path(raw) if raw.startswith("/") else Path(default).expanduser()
+
+
+DATA_DIR = _xdg("XDG_DATA_HOME", "~/.local/share") / "quantfit"
+CONF_DIR = _xdg("XDG_CONFIG_HOME", "~/.config") / "quantfit"
 DB_PATH = DATA_DIR / "qfit.db"
 
 
@@ -37,37 +46,58 @@ class Config:
 def load() -> Config:
     cfg = Config()
     f = CONF_DIR / "config.toml"
-    if f.exists():
+    try:
+        raw = tomllib.loads(f.read_text())
+    except FileNotFoundError:
+        return cfg
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+        # silence here would point the daemon at the default store and make
+        # saved loadouts look deleted
+        print(f"qfit: ignoring {f}: {e}", file=sys.stderr)
+        return cfg
+    for key, cast in (("port", int), ("gpu_reserve_gb", float),
+                      ("ram_reserve_gb", float)):
         try:
-            raw = tomllib.loads(f.read_text())
-        except tomllib.TOMLDecodeError:
-            return cfg
-        cfg.ollama_url = raw.get("ollama_url", cfg.ollama_url)
-        cfg.port = int(raw.get("port", cfg.port))
-        if "data_dir" in raw:
-            cfg.home = Path(raw["data_dir"]).expanduser()
-        cfg.db_path = (Path(raw["db_path"]).expanduser() if "db_path" in raw
-                       else cfg.home / "qfit.db")
-        cfg.gpu_reserve_gb = float(raw.get("gpu_reserve_gb", cfg.gpu_reserve_gb))
-        cfg.ram_reserve_gb = float(raw.get("ram_reserve_gb", cfg.ram_reserve_gb))
-        cfg.ollama_conf = raw.get("ollama_conf", cfg.ollama_conf)
-        if isinstance(raw.get("runtime_providers"), list):
-            cfg.runtime_providers = [str(x) for x in raw["runtime_providers"]]
-        for g in raw.get("extra_gpus", []):
-            try:
-                cfg.extra_gpus.append(GpuOverride(
-                    name=str(g["name"]), vram_gb=float(g["vram_gb"]),
-                    reserve_gb=float(g.get("reserve_gb", 0.0))))
-            except (KeyError, TypeError, ValueError):
-                continue
+            setattr(cfg, key, cast(raw.get(key, getattr(cfg, key))))
+        except (TypeError, ValueError) as e:
+            print(f"qfit: bad {key} in {f}: {e}", file=sys.stderr)
+    cfg.ollama_url = str(raw.get("ollama_url", cfg.ollama_url)).rstrip("/")
+    cfg.ollama_conf = str(raw.get("ollama_conf", cfg.ollama_conf))
+    if raw.get("data_dir"):
+        cfg.home = Path(str(raw["data_dir"])).expanduser()
+    cfg.db_path = (Path(str(raw["db_path"])).expanduser() if raw.get("db_path")
+                   else cfg.home / "qfit.db")
+    if isinstance(raw.get("runtime_providers"), list):
+        cfg.runtime_providers = [str(x) for x in raw["runtime_providers"]]
+    for g in raw.get("extra_gpus", []):
+        try:
+            cfg.extra_gpus.append(GpuOverride(
+                name=str(g["name"]), vram_gb=float(g["vram_gb"]),
+                reserve_gb=float(g.get("reserve_gb", 0.0))))
+        except (KeyError, TypeError, ValueError) as e:
+            print(f"qfit: skipping extra_gpus entry {g!r}: {e!r}", file=sys.stderr)
     return cfg
+
+
+def write_private(f: Path, text: str) -> None:
+    """Atomic write that is mode 600 from the first byte."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f".{f.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        tmp.replace(f)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def ensure_token(conf_dir: Path = CONF_DIR) -> str:
     """Daemon auth token — generated once, lives in conf dir (mode 600).
 
-    `qfit token` prints it; API clients send `Authorization: Bearer <token>`
-    or the qfit_token cookie.
+    Read it with `qfit token`; API clients send it as
+    `Authorization: Bearer <token>` or the qfit_token cookie.
     """
     f = conf_dir / "token"
     try:
@@ -78,11 +108,7 @@ def ensure_token(conf_dir: Path = CONF_DIR) -> str:
             return t
     except FileNotFoundError:
         pass
-    conf_dir.mkdir(parents=True, exist_ok=True)
-    t = secrets.token_hex(24)
-    f.write_text(t + "\n")
-    f.chmod(0o600)
-    return t
+    return rotate_token(conf_dir)
 
 
 def rotate_token(conf_dir: Path = CONF_DIR) -> str:
@@ -92,9 +118,6 @@ def rotate_token(conf_dir: Path = CONF_DIR) -> str:
     daemon re-reads the file when it changes, so rotation applies on the
     next request — no restart needed.
     """
-    conf_dir.mkdir(parents=True, exist_ok=True)
-    f = conf_dir / "token"
     t = secrets.token_hex(24)
-    f.write_text(t + "\n")
-    f.chmod(0o600)
+    write_private(conf_dir / "token", t + "\n")
     return t

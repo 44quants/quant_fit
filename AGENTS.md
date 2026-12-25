@@ -20,7 +20,8 @@ reason.
   running daemons on the next request, no restart).
 - **Config**: `~/.config/quantfit/config.toml`; ollama server env is
   parsed from `OLLAMA_CONF` (default `/etc/ollama.conf`) — KV type,
-  ctx cap, sched-spread etc. all come from there.
+  DEFAULT ctx (`OLLAMA_CONTEXT_LENGTH` is a default, not a cap: an explicit
+  num_ctx beats it), sched-spread etc. The unit's own Environment is read too.
 - **DB**: `~/.local/share/quantfit/qfit.db` — verifications + saved
   loadouts. GGUF-header cache: `<data_dir>/gguf-cache/`. Data dir is
   relocatable via `data_dir` in config.toml (this machine:
@@ -33,8 +34,10 @@ uv run qfit hw | models | search <q> | tags <name>
 uv run qfit fit <model...> [--ctx N] [--kv q8_0] [--offload f] [--parallel n]
 uv run qfit verify <model...> [--ctx N] [--keep]   # loads for real!
 uv run qfit pull <name> ; qfit ps ; qfit unload <name>
-uv run qfit token ; qfit serve
+uv run qfit token ; qfit serve [--port N] [--open]
+uv run qfit service [show|install|uninstall]   # systemd user unit
 ```
+`fit --json` prints the plan; exit code 2 = does not fit.
 
 `verify` LOADS the models in ollama (pulls them if missing) and scores
 predicted `size_vram` vs `/api/ps`. It unloads afterwards unless --keep.
@@ -65,9 +68,15 @@ ollama 0.40.21:
   layers (`attention.recurrent_layers` bool list) scale with ctx; SSM
   layers hold fixed `inner_size·state_size·4B` state. gemma4 sliding
   layers cap at `sliding_window` with `key_length_swa`.
-- **compute** per device: `max(200+2.4·ctx_k, 1.72e-7·emb_scale·ctx²)`
-  MiB — superlinear, dominates at ≥64k. Host side ≈ 0.38× device total
-  + 0.28 GiB CPU_Mapped stub in RAM.
+- **compute** per device follows llama.cpp's graph, in units of the ubatch
+  (`ubatch()`: 512 ≤4k ctx, 1024 <64k, 2048 above, 512 for MTP/draft models):
+  `mask + max(3E+3F, K+5E)` on one GPU, `4·mask + max(3E+3F, K+10E)` on each
+  GPU of a split (pipeline copies), hybrids 11E/14E. It is LINEAR in ctx; the
+  old ctx² fit was three regimes seen through one curve and missed
+  qwen3.5:4b@256k by 86 %. `tests/test_core.py::Compute` pins 15 measured
+  `sched_reserve` lines; add a row when a new arch disagrees, don't bend the
+  constants. Known unknown: llama3.1@100000 once ran with ubatch 1024.
+- **host**: the same masks staged in RAM + ~1.1 GiB runner/CUDA RSS.
 - **CPU-mapped weights**: ollama keeps `per_layer_token_embd` tensors
   (PLE tables, e.g. qwen4exp's 13.1 GiB) in host RAM even at "100% GPU"
   — NOT MoE experts (those all go to VRAM; measured). Full-PLE archs
@@ -98,7 +107,7 @@ ollama 0.40.21:
   verify compares against the nvidia-smi delta and falls back to it
   when ps under-reports >40% — the delta includes some desktop noise.
 - **split decision**: ollama predicts pessimistically — full weight
-  bytes (CPU-mapped included) + KV at **f16** + compute; single GPU if
+  bytes (CPU-mapped included) + KV at **f16** + the *split* compute cost; single GPU if
   that + 0.45 GiB ≤ free, else spread ∝ free VRAM, else CPU-offload the
   remainder. (`decision_need` in plan().)
 
@@ -152,7 +161,10 @@ CPU offload path ok.
   scroll column. Base `.pal-shrink{display:none}` must stay BEFORE the
   media queries (source-order override). Palette cap uses
   `min(px, Nvh)` so short windows don't get squeezed.
-- `node --check qfit/web/*.js` for JS syntax.
+- `node --check` each `qfit/web/*.js`; `uv run python -m unittest
+  tests/test_core.py tests/test_runtimes.py` needs neither ollama nor a GPU.
+- `ui.js` (palette, shortcut sheet) is shared with quant_lab; its classes are
+  `kpal-*` because `.pal-*` belongs to the model palette.
 - `qfit/web/apple-touch-icon.png` is GENERATED from `logo.svg` (Omarchy
   webapp icon auto-detect) — after changing the logo, regenerate:
   `rsvg-convert -w 512 -h 512 qfit/web/logo.svg | magick png:- -trim

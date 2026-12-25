@@ -2,20 +2,22 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from datetime import datetime
 from typing import Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
-from . import __version__, sizing, resolve, registry as regmod
+from . import __version__, registry as regmod
 from .config import Config, ensure_token, rotate_token
 from .hw import detect, ollama_server_env
-from .ollama import OllamaClient, registry_name, base_tag
-from .server import serve as _serve, State
-from .server import PlanBody, ModelSpec
+from .ollama import OllamaClient, registry_name
+from .server import ModelSpec, State, port_busy, serve as _serve
 
 app = typer.Typer(help="QuantFit — Local Models Sizing", no_args_is_help=True)
 con = Console()
@@ -30,14 +32,52 @@ def _ollama() -> OllamaClient:
     return OllamaClient(_cfg().ollama_url)
 
 
-def _gib(x: float) -> str:
-    return f"{x:.1f}"
+def _version(on: bool) -> None:
+    if on:
+        print(f"quantfit {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(_: bool = typer.Option(False, "--version", callback=_version,
+                                 is_eager=True, help="show version and exit")) -> None:
+    pass
 
 
 @app.command()
-def serve():
+def serve(port: int = typer.Option(0, help="override config port (default 8401)"),
+          open_: bool = typer.Option(False, "--open", help="open the UI in a browser")):
     """Run the QuantFit daemon (UI + API on :8401)."""
-    _serve(_cfg())
+    cfg = _cfg()
+    if port:
+        cfg.port = port
+    if port_busy(cfg.port):
+        con.print(f"[red]port {cfg.port} is taken[/] — a daemon already running? "
+                  "try `systemctl --user status qfit`, or pick --port")
+        raise typer.Exit(1)
+    _serve(cfg, open_browser=open_)
+
+
+@app.command()
+def service(action: str = typer.Argument("show", help="show | install | uninstall")):
+    """The daemon as a systemd user unit — survives crashes and reboots."""
+    from . import service as svc
+    if action == "show":
+        print(svc.unit_text(), end="")
+    elif action == "install":
+        try:
+            p = svc.install()
+        except (OSError, subprocess.CalledProcessError) as e:
+            con.print(f"[red]systemd refused[/] — {escape(str(e))}")
+            raise typer.Exit(1)
+        con.print(f"[green]✓[/] {p} — enabled and started")
+        con.print("  one more step, or it stops when you log out:  "
+                  "[bold]loginctl enable-linger[/]")
+    elif action == "uninstall":
+        con.print("[green]✓[/] removed" if svc.uninstall() else "[dim]not installed[/]")
+    else:
+        con.print("[red]show, install or uninstall[/]")
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -82,9 +122,9 @@ def models():
     try:
         tags = st.tags(max_age=0)
     except Exception as e:
-        con.print(f"[red]ollama unreachable: {e}")
+        con.print(f"[red]ollama unreachable: {escape(str(e))}")
         raise typer.Exit(1)
-    ps = {p["name"] for p in st.ollama.ps()}
+    ps = {p["name"] for p in st._occupancy()[0]}
     t = Table(title="local models")
     for c in ("name", "size", "quant", "arch", "ctx native", "loaded"):
         t.add_column(c)
@@ -127,7 +167,7 @@ def ps():
     try:
         rows = _ollama().ps()
     except Exception as e:
-        con.print(f"[red]ollama unreachable: {e}"); raise typer.Exit(1)
+        con.print(f"[red]ollama unreachable: {escape(str(e))}"); raise typer.Exit(1)
     t = Table(title="ollama ps")
     for c in ("name", "size", "vram", "ctx", "processor", "until"):
         t.add_column(c)
@@ -160,7 +200,7 @@ def search(q: str):
     try:
         rows = regmod.search(q)
     except Exception as e:
-        con.print(f"[red]registry unreachable: {e}"); raise typer.Exit(1)
+        con.print(f"[red]registry unreachable: {escape(str(e))}"); raise typer.Exit(1)
     t = Table(title=f"registry: {q}")
     for c in ("name", "sizes", "ctx", "pulls", "description"):
         t.add_column(c)
@@ -176,7 +216,7 @@ def tags(name: str):
     try:
         rows = regmod.tags(name)
     except Exception as e:
-        con.print(f"[red]registry unreachable: {e}"); raise typer.Exit(1)
+        con.print(f"[red]registry unreachable: {escape(str(e))}"); raise typer.Exit(1)
     t = Table(title=f"{name} tags")
     for c in ("tag", "size", "ctx", "digest"):
         t.add_column(c)
@@ -196,31 +236,60 @@ def _specs(names: list[str], ctx: Optional[int], kv: Optional[str],
     return specs
 
 
+_HUES = ("cyan", "magenta", "bright_blue", "green", "yellow", "bright_red")
+_BAR = 44
+
+
+def _bar(slot: dict, hue: dict[str, str]) -> Text:
+    """One memory device as a strip: dim = taken already, color = a model."""
+    cap = slot["capacity_gb"] or 1
+    t, at, filled = Text(), 0.0, 0
+    for gb, style, ch in ([(slot["system_gb"], "bright_black", "▒")]
+                          + [(x["gb"], hue[x["model"]], "█") for x in slot["segments"]]):
+        at += gb
+        cells = min(_BAR, round(_BAR * at / cap)) - filled
+        if cells > 0:
+            t.append(ch * cells, style=style)
+            filled += cells
+    t.append("·" * (_BAR - filled), style="bright_black")
+    return t
+
+
 def _print_plan(plan: dict) -> None:
-    t = Table(title=f"plan — {plan['verdict']}")
-    t.add_column("device"); t.add_column("used", justify="right")
-    t.add_column("cap", justify="right"); t.add_column("fill", justify="right")
-    t.add_column("segments")
+    hue = {m["name"]: _HUES[i % len(_HUES)] for i, m in enumerate(plan["models"])}
+    good = plan["verdict"] == "fits on GPU"
+    con.print(Text(plan["verdict"], style="bold " + (
+        "green" if good else "yellow" if plan["fits"] else "red")))
+    con.print()
     for s in plan["slots"]:
-        segs = "  ".join(f"{x['model'].split(':')[0]}:{x['part']} {x['gb']:.1f}"
-                         for x in s["segments"])
-        t.add_row(s["name"] if s["kind"] == "ram" else f"GPU {s['index']}",
-                  f"{s['used_gb']+s['system_gb']:.1f}",
-                  f"{s['capacity_gb']:.1f}", f"{s['pct']:.0f}%", segs)
-    con.print(t)
-    mt = Table()
-    for c in ("model", "ctx", "kv", "weights", "kv_gb", "compute", "total",
-              "placement", "notes"):
-        mt.add_column(c)
+        used = s["used_gb"] + s["system_gb"]
+        label = "RAM  " if s["kind"] == "ram" else f"GPU {s['index']}"
+        over = "  [red]over capacity[/]" if used > s["capacity_gb"] else ""
+        con.print(Text(f"  {label} "), _bar(s, hue),
+                  f" {used:5.1f} / {s['capacity_gb']:.1f} GiB{over}", sep="",
+                  highlight=False)
+    con.print()
+    kvs = {m["kv_type"] for m in plan["models"]}
+    t = Table(box=None, padding=(0, 1, 0, 1), header_style="dim")
+    t.add_column("model", no_wrap=True, overflow="ellipsis", min_width=16)
+    for c in ("ctx", "weights", f"kv {kvs.pop()}" if len(kvs) == 1 else "kv",
+              "compute", "total"):
+        t.add_column(c, justify="right", no_wrap=True)
+    t.add_column("lands on", no_wrap=True)
     for m in plan["models"]:
-        notes = "; ".join(m["warnings"])
+        x = f" ×{m['count']}" if m["count"] > 1 else ""
+        t.add_row(Text(f"█ {m['name']}{x}", style=hue[m["name"]]),
+                  f"{m['ctx']:,}", f"{m['weights_gb']:.1f}",
+                  f"{m['kv_gb']:.2f}" + (f" [dim]{m['kv_type']}[/]" if len(kvs) else ""),
+                  f"{m['compute_gb']:.2f}", f"[bold]{m['total_gb']:.1f}[/]",
+                  m["placement"])
+    con.print(t)
+    for m in plan["models"]:
+        notes = list(m["warnings"])
         if not m["downloaded"]:
-            notes = (f"will download {m['download_gb']:.1f} GB; " + notes).rstrip("; ")
-        mt.add_row(m["name"], f"{m['ctx']:,}", m["kv_type"],
-                   f"{m['weights_gb']:.1f}", f"{m['kv_gb']:.2f}",
-                   f"{m['compute_gb']:.2f}", f"{m['total_gb']:.1f}",
-                   m["placement"], notes)
-    con.print(mt)
+            notes.insert(0, f"not pulled yet, {m['download_gb']:.1f} GB to download")
+        for n in notes:
+            con.print(f"  [dim]{escape(m['name'])}: {escape(n)}[/]", highlight=False)
 
 
 @app.command()
@@ -229,15 +298,21 @@ def fit(names: list[str] = typer.Argument(..., help="model specs (name or name:t
         ctxs: Optional[list[int]] = typer.Option(None, "--ctxs", help="per-model ctx"),
         kv: Optional[str] = typer.Option(None, "--kv", help="kv cache type"),
         offload: float = typer.Option(1.0, "--offload", "-o", help="GPU layer fraction"),
-        parallel: int = typer.Option(1, "--parallel", "-p")):
-    """Predict how models land on this hardware."""
+        parallel: int = typer.Option(1, "--parallel", "-p"),
+        as_json: bool = typer.Option(False, "--json", help="machine-readable plan")):
+    """Predict how models land on this hardware. Exit code 2 when they don't fit."""
     st = State(_cfg())
     specs = _specs(names, ctx, kv, offload, parallel, ctxs)
     try:
         plan = st.plan_for(specs)
     except Exception as e:
-        con.print(f"[red]{e}"); raise typer.Exit(1)
-    _print_plan(plan)
+        con.print(f"[red]{escape(str(e))}"); raise typer.Exit(1)
+    if as_json:
+        print(json.dumps(plan, indent=2))
+    else:
+        _print_plan(plan)
+    if not plan["fits"]:
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -253,7 +328,7 @@ def verify(names: list[str] = typer.Argument(...),
         reqs = st.reqs(specs)
         plan = st.plan_for(specs)
     except Exception as e:
-        con.print(f"[red]{e}"); raise typer.Exit(1)
+        con.print(f"[red]{escape(str(e))}"); raise typer.Exit(1)
     _print_plan(plan)
     con.print("[bold]verifying — loading for real…[/]")
     predicted = st.predicted_vram(plan)
@@ -261,23 +336,24 @@ def verify(names: list[str] = typer.Argument(...),
     res = do_verify(reqs, predicted, st.ollama,
                     event=lambda e: con.print(f"  [dim]{e.kind}[/] {e.model} {e.msg}"),
                     keep_loaded=keep)
-    t = Table(title="verification")
-    for c in ("model", "pred vram", "actual", "err %",
-              "pred ram", "actual", "err %", "processor", "note"):
-        t.add_column(c)
+    t = Table(box=None, padding=(0, 1, 0, 1), header_style="dim")
+    t.add_column("model", no_wrap=True, overflow="ellipsis", min_width=16)
+    for c in ("vram plan", "real", "err", "ram plan", "real"):
+        t.add_column(c, justify="right", no_wrap=True)
+    t.add_column("ran on", no_wrap=True)
+    num = lambda x: "—" if x is None else f"{x:.1f}"
     for r in res["models"]:
-        a = r.get("actual") or {}
-        p = r.get("predicted") or {}
-        t.add_row(r["name"],
-                  f"{p.get('vram_gb','?')}" if p else "?",
-                  f"{a.get('vram_gb','?')}",
-                  f"{r.get('error_pct','?')}",
-                  f"{p.get('ram_gb','?')}" if p else "?",
-                  f"{a.get('ram_gb','—')}",
-                  f"{r.get('ram_error_pct','—')}",
-                  str(a.get("processor") or r.get("error") or "?"),
-                  r.get("note") or r.get("error") or "")
+        a, p = r.get("actual") or {}, r.get("predicted") or {}
+        e = r.get("error_pct")
+        hue = "dim" if e is None else "green" if abs(e) < 8 else "yellow" if abs(e) < 20 else "red"
+        t.add_row(r["name"], num(p.get("vram_gb")), num(a.get("vram_gb")),
+                  f"[{hue}]{'—' if e is None else f'{e:+.0f}%'}[/]",
+                  num(p.get("ram_gb")), num(a.get("ram_gb")),
+                  str(a.get("processor") or "—"))
     con.print(t)
+    for r in res["models"]:
+        for n in filter(None, (r.get("error"), r.get("note"))):
+            con.print(f"  [dim]{escape(r['name'])}: {escape(n)}[/]", highlight=False)
     if res.get("avg_abs_error_pct") is not None:
         con.print(f"avg |err| = {res['avg_abs_error_pct']}%")
     st.db.add_verification(
@@ -300,13 +376,15 @@ def pull(name: str):
         cl.pull(name, prog)
         con.print("[green]done")
     except Exception as e:
-        con.print(f"[red]{e}"); raise typer.Exit(1)
+        con.print(f"[red]{escape(str(e))}"); raise typer.Exit(1)
 
 
 @app.command()
 def unload(name: str):
     """Evict a model from VRAM."""
-    _ollama().unload(name)
+    if not _ollama().unload(name):
+        con.print(f"[red]ollama refused to unload {escape(name)}[/] — is it running?")
+        raise typer.Exit(1)
     con.print(f"unloaded {name}")
 
 

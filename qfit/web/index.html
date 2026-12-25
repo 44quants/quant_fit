@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>QuantFit — Local Models Sizing</title>
-<link rel="stylesheet" href="/style.css?v=nptips">
+<link rel="stylesheet" href="/style.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 </head>
@@ -15,9 +15,11 @@
   <a href="#/verify" data-nav="verify">Verify</a>
   <span class="nav-about" id="nav-about" role="button" tabindex="0">About</span>
   <span class="live-btn" id="btn-live" role="button" tabindex="0" data-tip="show the real inference state — read only">LIVE</span>
+  <button id="cmdk" data-tip="command palette">⟩ <span>jump to…</span> <kbd>ctrl k</kbd></button>
   <span class="nav-right" id="ollama-status" title="inference runtimes"></span>
 </nav>
+<div id="offline" role="alert">daemon unreachable — retrying. Is <code>qfit serve</code> up?</div>
 <main id="app"><div class="loading">loading…</div></main>
-<script type="module" src="/app.js?v=offnote"></script>
+<script type="module" src="/app.js"></script>
 </body>
 </html>

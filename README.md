@@ -24,8 +24,8 @@ Sibling of [QuantFlow](../quant_flow) (agent flows) and
 | `nvidia-smi` | optional | NVIDIA GPU names, total/used VRAM, live view, verify scoring |
 | `rocm-smi` | optional | AMD GPU detection fallback |
 | `lspci` | optional | last-ditch GPU *names* (VRAM shows as unknown) |
-| `/etc/ollama.conf` (world-readable) | optional | ollama server env — KV type, ctx cap (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
-| `systemctl` | optional | reads the ollama unit's env to find `OLLAMA_MODELS` |
+| `/etc/ollama.conf` (world-readable) | optional | ollama server env: KV type, default context (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
+| `systemctl` | optional | reads the `OLLAMA_*` variables of the ollama unit |
 | local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint |
 | `/proc/{meminfo,cpuinfo}`, `lscpu`, `sysctl` | fallback chain | RAM + CPU (works on Linux and macOS) |
 
@@ -48,19 +48,17 @@ uv run qfit token          # prints the auth token + a ready ?token= URL
 First run auto-generates `~/.config/quantfit/token` (mode 600). Auth is
 `Authorization: Bearer <token>` or the `qfit_token` cookie.
 
-**Daemon** (recommended for a real machine) — systemd user unit:
+**Daemon** — a systemd user unit, generated with the right paths:
 
 ```bash
-cp deploy/qfit.service ~/.config/systemd/user/
-# edit ExecStart to your clone path + `which uv`
-systemctl --user daemon-reload
-systemctl --user enable --now qfit
-loginctl enable-linger "$USER"    # REQUIRED — dies on logout without it
+uv run qfit service            # print it
+uv run qfit service install    # write, enable, start
+loginctl enable-linger         # keep it alive after logout
 ```
 
 ## Config
 
-`~/.config/quantfit/config.toml` (all keys optional):
+`~/.config/quantfit/config.toml`, or under `$XDG_CONFIG_HOME` (all keys optional):
 
 ```toml
 ollama_url     = "http://127.0.0.1:11434"
@@ -80,7 +78,7 @@ name = "H100 80GB"
 vram_gb = 80.0
 ```
 
-Data lives at `~/.local/share/quantfit/` by default (`data_dir` in config.toml relocates it):: `qfit.db` (verifications +
+Data lives at `~/.local/share/quantfit/` by default (`data_dir` in config.toml relocates it): `qfit.db` (verifications +
 saved loadouts), `gguf-cache/` (range-fetched remote headers).
 
 ## Web UI
@@ -102,7 +100,7 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
   bars, headroom, `✓ tested on hardware` when the exact loadout+ctx was
   verified before, and collapsed warnings when many models offload.
 - **LIVE** — nav toggle that renders the board from real runtime state
-  (4s poll): ollama through `/api/ps`, standalone llama.cpp servers via
+  (2.5 s poll, paused in a hidden tab): ollama through `/api/ps`, standalone llama.cpp servers via
   `/proc` + their HTTP endpoints, all measured per-process with
   nvidia-smi. Ollama cards can be unloaded with `×`; while the runner is
   exiting the button is disabled and the card says **Stopping…**.
@@ -114,6 +112,9 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
 - **test on hardware** — runs the verify; unpulled models show an armed
   `↓ pull ≈N MiB` confirmation first, with live pull progress on the
   card, disk tile and machine disk.
+
+- **Keys** — `ctrl k` jumps anywhere (add a model, load a loadout, open a
+  component) · `l` live · `f` fit · `v` verify · `o` optimize · `?` all of them.
 
 ## Runtime monitoring
 
@@ -150,8 +151,12 @@ uv run qfit verify llama3.1:8b --ctx 8192 [--keep]  # load for real, score the p
 uv run qfit verify smollm2:135m       # pulls it first if missing
 uv run qfit pull <model> ; qfit ps ; qfit unload <model>
 uv run qfit verifications             # scored verify history
-uv run qfit token ; qfit serve
+uv run qfit token [--rotate]          # login URL; --rotate ends old sessions
+uv run qfit serve [--port N] [--open]
 ```
+
+`qfit fit` exits with **2** when the set does not fit and takes `--json`, so it
+works as a guard in scripts: `qfit fit big:70b --ctx 32768 && ollama run big:70b`.
 
 `verify` loads the models in ollama for real (pulls if missing),
 measures `size_vram` + runner RSS, and unloads them afterwards unless
@@ -172,7 +177,7 @@ reference in `AGENTS.md`.
 
 ## How the sizing works
 
-Calibrated on ollama 0.40.21 (2× RTX 3090) against
+Calibrated on ollama 0.40.21 and 0.40.25 (2× RTX 3090) against
 `journalctl -u ollama` buffer lines + `/api/ps` measurements:
 
 - **weights** — GGUF tensor bytes (exact when the tensor table is known,
@@ -182,10 +187,15 @@ Calibrated on ollama 0.40.21 (2× RTX 3090) against
   Hybrid SSM archs (qwen35, qwen4exp): only non-recurrent layers scale
   with ctx; recurrent layers hold a fixed state buffer. Sliding-window
   layers (gemma4) cap at their window.
-- **compute reserve** — per participating device:
-  `max(~200 + 2.4·ctx_k, 1.72e-7·emb_scale·ctx²)` MiB. Grows
-  superlinearly; ~0.38× the device total lands in host RAM plus a
-  ~0.28 GiB `CPU_Mapped` stub.
+- **compute reserve**: masks and activations, all proportional to the
+  *ubatch* ollama picks from the context (512 up to 4k, 1024 below 64k, 2048
+  from there; speculative models stay at 512). On one GPU:
+  `mask + max(3E + 3F, K + 5E)`, with E and F the embedding and feed-forward
+  activations and K one layer's keys. Across GPUs the pipeline keeps **four**
+  copies of the mask on *each* card, which is why a long context suddenly
+  costs gigabytes once a model splits. Host RAM holds the staged masks plus
+  ~1.1 GiB of runner and CUDA runtime. Fifteen measured configurations are
+  pinned in `tests/test_core.py`, all within 1 %.
 - **CPU-mapped weights** — some tensors never touch VRAM even at "100%
   GPU" (observed: qwen4exp's `per_layer_token_embd` — 13.1 GiB PLE
   table; gemma4 also CPU-maps `token_embd` — full-PLE arch detected by
@@ -232,8 +242,9 @@ qfit/db.py       sqlite: verifications + saved loadouts
 qfit/server.py   FastAPI REST + SSE, token auth, port 8401
 qfit/web/        vanilla JS/SVG UI (machine.js draws the computer,
                  app.js the palette/loadout/LIVE/inspectors)
+tests/test_core.py  sizing, config, auth, API (no ollama needed)
 tests/shot.py    selenium screenshot harness (uv run python tests/shot.py)
 tests/test_runtimes.py  runtime-provider unit tests (uv run python -m unittest tests/test_runtimes.py)
-deploy/qfit.service  systemd user unit
+qfit/service.py  generated systemd user unit
 skills/quantfit/     agent playbook (SKILL.md)
 ```

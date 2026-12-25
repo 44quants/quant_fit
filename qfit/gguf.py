@@ -7,7 +7,9 @@ registry.ollama.ai gives the full kv table without downloading weights.
 """
 from __future__ import annotations
 
+import functools
 import json
+import os
 import re
 import struct
 from pathlib import Path
@@ -93,6 +95,13 @@ def parse_tensor_infos(buf: bytes, off: int, n: int) -> list[dict[str, Any]]:
         out.append({"name": name, "type": ttype,
                     "bytes": ((nelem + bs - 1) // bs) * ts})
     return out
+
+
+@functools.lru_cache(maxsize=64)
+def local_tensors(path: str) -> tuple[dict, ...]:
+    """Tensor table of a blob. Blobs are content-addressed, so the answer
+    never changes — and parsing up to 96 MiB of header is not free."""
+    return tuple(read_local_meta(path, want_tensors=True).get("__tensors__") or ())
 
 
 def cpu_mapped_bytes(tensors: list[dict] | None) -> int:
@@ -205,11 +214,9 @@ def local_manifest_layers(name: str, tag: str,
              Path(models_dir) / "manifests"]
     for root in roots:
         mp = root / ns / base / tag
-        if not mp.exists():
-            continue
         try:
             man = json.loads(mp.read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):      # missing, or not ours to read
             continue
         layers = man.get("layers", [])
         if layers:
@@ -235,7 +242,7 @@ def local_blob_path(name: str, tag: str, models_dir: str) -> str | None:
     blob = max(pick, key=lambda l: l.get("size", 0))
     digest = blob.get("digest", "").replace(":", "-")
     bp = Path(models_dir) / "blobs" / digest
-    return str(bp) if bp.exists() else None
+    return str(bp) if digest and os.access(bp, os.R_OK) else None
 
 
 def read_local_meta(path: str, want_tensors: bool = False) -> dict[str, Any]:
@@ -420,6 +427,7 @@ def meta_to_arch(meta: dict[str, Any], weights_gb: float,
         "head_dim": head_dim,
         "swa_head_dim": swa_head_dim,
         "emb": emb,
+        "ff": _num(k("feed_forward_length")),
         "ctx_native": _num(k("context_length")),
         "sliding_window": _num(k("attention.sliding_window")),
         "shared_kv_layers": _num(k("attention.shared_kv_layers")),

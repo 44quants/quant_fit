@@ -1,6 +1,7 @@
 // QuantFit UI — model palette → machine → loadout → verify.
 // Dependency-free. Views: #/ (fit), #/verify.
-import { drawMachine, partFill, fmtSize, fmtSizeDec } from '/machine.js?v=72b43e9';
+import { drawMachine, highlight, partFill, fmtSize, fmtSizeDec } from '/machine.js';
+import { esc, palette, helpSheet, typing, covered } from '/ui.js';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
@@ -18,11 +19,10 @@ const S = window.QFIT = {
   tab: 'installed', palSort: localStorage.getItem('qfit-sort') || 'name-asc',
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
   verifying: false, verifyLog: [], verifyArm: 0, verifs: [],
-  serverKv: 'q8_0', ctxCap: 0, ctxDefault: 8192,
+  serverKv: 'q8_0', serverCtx: 0,
 };
 
 const $ = sel => document.querySelector(sel);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const H = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 
 async function api(path, opts = {}) {
@@ -35,6 +35,7 @@ async function api(path, opts = {}) {
   const timer = setTimeout(() => ctl.abort(), opts.timeout || 15000);
   try {
     const r = await fetch(path, { ...opts, signal: ctl.signal });
+    document.body.classList.remove('offline');
     if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || d.error || `HTTP ${r.status}`);
@@ -42,6 +43,10 @@ async function api(path, opts = {}) {
   } catch (e) {
     if (e.name === 'AbortError')
       throw new Error('server not responding — is `qfit serve` running? (close duplicate tabs)');
+    if (e instanceof TypeError) {      // fetch's word for "connection refused"
+      document.body.classList.add('offline');
+      throw new Error('daemon unreachable');
+    }
     throw e;
   } finally {
     clearTimeout(timer);
@@ -165,6 +170,25 @@ function confirmReplaceLoad(lo, apply) {
       (<b>${n}</b> model${n === 1 ? '' : 's'}).`,
     ok: 'load', okClass: 'go', onOk: apply,
   });
+}
+// one-line text prompt in the app's own dialog
+function promptDlg({ title, value = '', ok = 'save', onOk }) {
+  const ov = H('div', 'ovl');
+  ov.innerHTML = `<form class="dlg"><div class="dlg-t">${esc(title)}</div>
+    <input maxlength="80" required spellcheck="false" aria-label="${esc(title)}" style="width:100%;margin-bottom:14px">
+    <div class="dlg-a"><button class="go">${esc(ok)}</button><button type="button">cancel</button></div></form>`;
+  const inp = ov.querySelector('input'), close = () => ov.remove();
+  inp.value = value;
+  ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  ov.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  ov.querySelector('[type=button]').addEventListener('click', close);
+  ov.querySelector('form').addEventListener('submit', e => {
+    e.preventDefault();
+    const v = inp.value.trim();
+    if (v) { close(); onOk(v); }
+  });
+  document.body.appendChild(ov);
+  inp.focus(); inp.select();
 }
 // manage dialog — list every saved loadout with a two-step delete
 async function showLoadouts() {
@@ -351,7 +375,7 @@ async function loadHw() {
   S.hw = await api('/api/hw');
   const env = S.hw.ollama_env || {};
   S.serverKv = env.OLLAMA_KV_CACHE_TYPE || 'f16';
-  S.ctxCap = parseInt(env.OLLAMA_CONTEXT_LENGTH || '0') || 0;
+  S.serverCtx = parseInt(env.OLLAMA_CONTEXT_LENGTH || '0') || 0;
   renderNavStatus();
 }
 const rowKey = m => m?.key || m?.name || '';
@@ -393,19 +417,33 @@ async function refreshPulls() {
   S.pulls = d.pulls || {};
 }
 
-let planTimer = null;
+let planTimer = null, planSeq = 0;
 function schedulePlan() {
   clearTimeout(planTimer);
-  planTimer = setTimeout(replan, 260);
+  planTimer = setTimeout(replan, 60);     // a plan costs ~2 ms: track the slider
 }
 async function replan() {
-  if (!S.loadout.length) { S.plan = null; renderMachine(); renderLoadout(); return; }
-  try {
-    S.plan = await api('/api/plan', { method: 'POST', body: { models: S.loadout } });
-  } catch (e) {
-    S.plan = { error: e.message, slots: [], models: [] };
+  const mine = ++planSeq;
+  let plan = null;
+  if (S.loadout.length) {
+    try { plan = await planFor(S.loadout); }
+    catch (e) { plan = { error: e.message, slots: [], models: [] }; }
   }
+  if (mine !== planSeq) return;           // a newer knob position is on its way
+  S.plan = plan;
+  saveLoadout();
   renderMachine(); renderLoadout();
+}
+// the working loadout survives a reload
+const saveLoadout = () => {
+  try { localStorage.setItem('qfit-loadout', JSON.stringify(S.loadout.map(l => ({ ...l, open: false })))); } catch {}
+};
+function restoreLoadout() {
+  try {
+    const l = JSON.parse(localStorage.getItem('qfit-loadout')) || [];
+    S.loadout = l.filter(m => m?.name).map(m => ({ ...m, iid: ++S.iid }));
+    S.loadout.forEach(m => colorFor(m.name));
+  } catch {}
 }
 
 // ------------------------------------------------------------------ palette
@@ -420,8 +458,8 @@ function modelCard(m, aliases = []) {
     <div class="mname">${esc(m.name)}</div>
     <div class="mmeta">
       <span class="chip acc">${fmtSizeDec(m.size_gb)}</span>
-      ${m.quant ? `<span class="chip">${m.quant}</span>` : ''}
-      ${m.param_size ? `<span class="chip">${m.param_size}</span>` : ''}
+      ${m.quant ? `<span class="chip">${esc(m.quant)}</span>` : ''}
+      ${m.param_size ? `<span class="chip">${esc(m.param_size)}</span>` : ''}
       ${busy ? `<span class="chip warn">${busy}…</span>`
         : ps ? `<span class="chip ok">live</span>`
           + (ps.vram_gb ? ` <span class="chip mini">${fmtSize(psMeasuredVram(ps) ?? ps.vram_gb)} vram</span>` : '')
@@ -503,9 +541,18 @@ function regHitCard(hit) {
   return d;
 }
 
+// rebuilding the list under the cursor every tick kills hover and scroll —
+// do it only when something the list shows is different
+let palSig = '';
+const paletteSig = () => JSON.stringify([S.tab, S.live, S.models, S.busy,
+  S.ps.map(p => [p.name, p.status, (psMeasuredVram(p) || 0).toFixed(1)])]);
+function paletteIfChanged() { if (paletteSig() !== palSig) renderPalette(); }
 function renderPalette() {
   const body = $('#pal-body');
   if (!body) return;
+  palSig = paletteSig();
+  const scroll = body.scrollTop;
+  queueMicrotask(() => { body.scrollTop = scroll; });
   // a rebuild swaps the search input for a fresh element — carry focus
   // and caret over so typing isn't interrupted
   const oldInp = body.querySelector('.pal-search');
@@ -612,21 +659,25 @@ function renderRegResults() {
   const box = $('.reg-results');
   if (!box) return;
   box.innerHTML = '';
-  if (!S.regResults.length && S.regQuery)
-    box.appendChild(H('div', 'pal-hint', 'press enter to search'));
+  if (S.regNote) box.appendChild(H('div', 'pal-hint', esc(S.regNote)));
   for (const hit of S.regResults) box.appendChild(regHitCard(hit));
 }
 
 let searchTimer = null;
 function debSearch() { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 500); }
+let searchSeq = 0;
 async function doSearch() {
-  if (!S.regQuery.trim()) return;
+  clearTimeout(searchTimer);
+  const q = S.regQuery.trim(), mine = ++searchSeq;
+  if (!q) { S.regResults = []; S.regNote = ''; renderRegResults(); return; }
+  S.regNote = 'searching…'; renderRegResults();
+  let hits = [], note;
   try {
-    const d = await api(`/api/registry/search?q=${encodeURIComponent(S.regQuery.trim())}`);
-    S.regResults = d.models || [];
-  } catch (e) {
-    S.regResults = [];
-  }
+    hits = (await api(`/api/registry/search?q=${encodeURIComponent(q)}`, { timeout: 25000 })).models || [];
+    note = hits.length ? '' : `nothing on ollama.com matches “${q}”`;
+  } catch (e) { note = e.message; }
+  if (mine !== searchSeq) return;         // slower answer to an older query
+  S.regResults = hits; S.regNote = note;
   renderRegResults();
 }
 
@@ -715,8 +766,7 @@ async function autoFit(l, { announce = true } = {}) {
   const pm0 = pmOf(p0, l);
   if (placeRank(pm0?.placement) === 3) return false;  // already fastest
   const native = pm0?.ctx_native || 0;
-  const ctxMax = Math.min(S.ctxCap || Infinity, native || Infinity) || (l.ctx || 8192);
-  const cur = Math.min(l.ctx || pm0?.ctx || 8192, ctxMax);
+  const cur = Math.min(l.ctx || pm0?.ctx || 8192, native || Infinity);
   const cands = [...new Set(CTX_LADDER.filter(c => c < cur).concat([2048]))];
   let best = null, bestScore = placeScore(pm0);
   const grp = specGroup(l);                    // keep identical instances identical
@@ -784,7 +834,7 @@ async function autoFitAll({ silent = false } = {}) {
     const p = await planFor(S.loadout).catch(() => null);
     if (!p || p.error) break;
     const pm = pmOf(p, l);
-    const cap = Math.min(S.ctxCap || Infinity, pm?.ctx_native || Infinity);
+    const cap = pm?.ctx_native || Infinity;
     let cur = l.ctx || pm?.ctx || 0;
     const grp = specGroup(l);
     for (const c of CTX_LADDER.filter(c => c > cur && c <= cap).reverse()) {
@@ -822,7 +872,7 @@ function addToLoadout(spec) {
   const l = {
     iid: ++S.iid,
     name: spec.name,
-    ctx: spec.ctx || 0,            // 0 = server decides (native/cap)
+    ctx: spec.ctx || 0,            // 0 = what the server would pick
     kv_type: spec.kv_type || S.serverKv,
     offload: spec.offload ?? 1.0,
     parallel: spec.parallel || 1,
@@ -837,7 +887,9 @@ function addToLoadout(spec) {
   // tune it (and anything it displaced) to the fastest placement —
   // keep the new model's ctx high, then let the fixpoint shrink hogs.
   // Announce only the FINAL state — intermediate probes can contradict it.
-  (async () => {
+  // One tuner at a time: two walking the same loadout undo each other.
+  tuning = tuning.then(async () => {
+    if (!S.loadout.includes(l)) return;
     await autoFit(l, { announce: false });
     await autoFitAll({ silent: true });
     const p = await planFor(S.loadout).catch(() => null);
@@ -858,8 +910,9 @@ function addToLoadout(spec) {
           `${x.name.split(':')[0]} ${fmtCtx(x.ctx)}`).join(', ')}`);
     }
     renderLoadout(); replan();
-  })();
+  }).catch(e => toast(e.message, true));
 }
+let tuning = Promise.resolve();
 function removeFromLoadout(l) {
   S.loadout = S.loadout.filter(x => x !== l);
   if (!S.loadout.some(x => x.name === l.name)) { delete S.colors[l.name]; saveColors(); }
@@ -932,8 +985,7 @@ function loadoutCard(l, planned) {
   if (l.ctx_auto)
     ctxLbl.insertAdjacentHTML('beforeend',
       ` <span class="ctx-auto" data-tip="ctx auto-tuned from native ${esc(fmtCtx(native))} to keep it on GPU">⚡</span>`);
-  const ctxMax = S.ctxCap && native ? Math.min(S.ctxCap, native)
-                : S.ctxCap || native || 1048576;
+  const ctxMax = native || 1048576;
   // powers-of-2 rungs: every stop is a real ctx value, low end keeps
   // fine granularity (that's where auto-fit lands)
   const CTX_RUNGS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
@@ -947,9 +999,9 @@ function loadoutCard(l, planned) {
     return i < 0 ? rungs.length - 1 : i;
   };
   ctxSlider.min = 0; ctxSlider.max = rungs.length - 1; ctxSlider.step = 1;
-  ctxSlider.value = toVal(l.ctx);
+  ctxSlider.value = toVal(l.ctx || planned?.ctx);
   const ctxVal = H('input'); ctxVal.type = 'text'; ctxVal.className = 'val mono';
-  ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
+  ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'auto';
   ctxVal.style.width = '70px'; ctxVal.style.border = 'none'; ctxVal.style.background = 'transparent';
   ctxSlider.addEventListener('input', () => {
     l.ctx = toCtx(+ctxSlider.value); l.ctx_auto = false;
@@ -959,8 +1011,8 @@ function loadoutCard(l, planned) {
   ctxVal.addEventListener('change', () => {
     const c = parseCtx(ctxVal.value);
     l.ctx = c || 0; l.ctx_auto = false;
-    ctxSlider.value = toVal(l.ctx);
-    ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'native';
+    ctxSlider.value = toVal(l.ctx || planned?.ctx);
+    ctxVal.value = l.ctx ? fmtCtx(l.ctx) : 'auto';
     schedulePlan();
   });
   ctxSlider.setAttribute('data-tip', 'context length — KV cache scales with this');
@@ -979,7 +1031,7 @@ function loadoutCard(l, planned) {
   });
   body.appendChild(ticks);
   const nativeLbl = H('div', null,
-    `<span style="font-size:9.5px;color:var(--dim);font-family:var(--mono)">native ${native ? fmtCtx(native) : '?'} · cap ${S.ctxCap ? fmtCtx(S.ctxCap) : '—'}</span>`);
+    `<span style="font-size:9.5px;color:var(--dim);font-family:var(--mono)">native ${native ? fmtCtx(native) : '?'} · server default ${S.serverCtx ? fmtCtx(S.serverCtx) : 'by VRAM'}</span>`);
   nativeLbl.style.marginLeft = '82px';
   body.appendChild(nativeLbl);
 
@@ -1271,24 +1323,28 @@ function enterLive() {
   const lb = $('#btn-live');
   if (lb) { lb.classList.add('on'); lb.dataset.tip = 'live — real inference state; click to simulate'; }
   renderPalette();
-  (async () => {
-    await Promise.all([loadHw(), loadModels()]).catch(() => {});
-    await loadLivePlan().catch(() => {});
-    renderMachine(); renderLoadout(); renderPalette();
-  })();
-  clearInterval(S.liveTimer);
-  S.liveTimer = setInterval(async () => {
-    await Promise.all([loadHw(), loadModels()]).catch(() => {});
-    await loadLivePlan().catch(() => {});
-    renderMachine(); renderLoadout(); renderPalette();
-  }, 4000);
+  clearTimeout(S.liveTimer);
+  const mine = ++liveSeq;
+  // next frame is scheduled after this one lands — a slow box is never
+  // asked twice at once, and a hidden tab doesn't wake the GPU driver
+  const tick = async () => {
+    if (!document.hidden) {
+      await Promise.all([loadHw(), loadModels()]).catch(() => {});
+      await loadLivePlan().catch(() => {});
+      if (mine !== liveSeq) return;
+      renderMachine(); renderLoadout(); paletteIfChanged();
+    }
+    if (mine === liveSeq) S.liveTimer = setTimeout(tick, 2500);
+  };
+  tick();
 }
+let liveSeq = 0;
 function exitLive(specs) {
   if (!S.live) return;
   S.live = false;
   const lb = $('#btn-live');
   if (lb) { lb.classList.remove('on'); lb.dataset.tip = 'show the real inference state — read only'; }
-  clearInterval(S.liveTimer); S.liveTimer = 0;
+  clearTimeout(S.liveTimer); liveSeq++;
   S.liveCpuMap = {};
   if (specs) { S.loadout = specs; for (const l of specs) colorFor(l.name); }
   renderPalette(); renderLoadout(); renderMachine(); schedulePlan();
@@ -1367,20 +1423,20 @@ function renderLive() {
         return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
           `<i class="ctx-tag" data-tip="${esc(tip)}">(server)</i></b></div>`;
       }
-      const labels = { native: 'native max', env: 'env cap', modelfile: 'modelfile param',
+      const labels = { native: 'native max', env: 'env default', modelfile: 'modelfile param',
                        default: 'ollama default', explicit: 'num_ctx at load' };
       const lbl = labels[m.ctx_tag];
       if (!lbl) return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()}</b></div>`;
       const how = {
-        native: `clamped to the model's native context_length${m.ctx_native ? ` = ${fmtCtx(m.ctx_native)}` : ''} — the runner asked for more (env${S.ctxCap ? ` ${fmtCtx(S.ctxCap)}` : ''} ≥ native)`,
-        env: `OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ''} — no explicit num_ctx, no Modelfile param`,
+        native: `clamped to the model's native context_length${m.ctx_native ? ` = ${fmtCtx(m.ctx_native)}` : ''} — the runner asked for more (env${S.serverCtx ? ` ${fmtCtx(S.serverCtx)}` : ''} ≥ native)`,
+        env: `OLLAMA_CONTEXT_LENGTH env${S.serverCtx ? ` = ${fmtCtx(S.serverCtx)}` : ''} — no explicit num_ctx, no Modelfile param`,
         modelfile: `Modelfile num_ctx parameter — no explicit num_ctx at load`,
         default: `ollama built-in 4096 — no explicit num_ctx, no Modelfile param, env unset`,
         explicit: `explicit num_ctx passed at load (verify --ctx / api options) — nothing else applies`,
       }[m.ctx_tag] || 'origin unknown';
       const tip = `num_ctx = ${m.context_length.toLocaleString()} — ${lbl}\n` +
         `${how}\n\nresolution order:\n· explicit num_ctx at load\n· Modelfile num_ctx param\n` +
-        `· OLLAMA_CONTEXT_LENGTH env${S.ctxCap ? ` = ${fmtCtx(S.ctxCap)}` : ' (unset)'}\n` +
+        `· OLLAMA_CONTEXT_LENGTH env${S.serverCtx ? ` = ${fmtCtx(S.serverCtx)}` : ' (unset)'}\n` +
         `· clamp to native context_length`;
       return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
         `<i class="ctx-tag" data-tip="${esc(tip)}">(${esc(m.ctx_tag)})</i></b></div>`;
@@ -1426,7 +1482,7 @@ function renderLive() {
       <div class="sd-line dim">read-only — nvidia-smi + /proc + runtime APIs; edits capture ollama into sim</div>
     </div>
     <div class="foot-acts">
-      <button id="btn-capture">⤵ simulate this state</button>
+      <button id="btn-capture">↳ simulate this state</button>
       <button id="btn-exit-live">exit live</button>
     </div>`;
   const capBtn = $('#btn-capture');
@@ -1502,17 +1558,21 @@ function renderLoadout() {
       }
       S.verifyArm = 0; startVerify();
     });
-    $('#btn-optimize')?.addEventListener('click', autoFitAll);
+    $('#btn-optimize')?.addEventListener('click', () => { tuning = tuning.then(() => autoFitAll()); });
     $('#btn-clear')?.addEventListener('click', () => {
-      S.loadout = []; S.colors = {}; S.plan = null; saveColors();
+      S.loadout = []; S.colors = {}; S.plan = null; saveColors(); saveLoadout();
       renderLoadout(); renderMachine();
     });
     $('#btn-save')?.addEventListener('click', async () => {
-      const name = prompt('loadout name:');
-      if (!name) return;
-      await api(`/api/loadouts/${encodeURIComponent(name)}`, {
-        method: 'PUT', body: { spec: { models: S.loadout } } });
-      loadLoadouts();
+      promptDlg({ title: 'save loadout as', value: S.loadoutName || '', onOk: async name => {
+        try {
+          await api(`/api/loadouts/${encodeURIComponent(name)}`, {
+            method: 'PUT', body: { spec: { models: S.loadout } } });
+          S.loadoutName = name;
+          toast(`saved “${name}”`);
+          loadLoadouts();
+        } catch (e) { toast(e.message, true); }
+      } });
     });
     const pick = $('#loadout-pick');
     const fillPick = () => {
@@ -1546,6 +1606,7 @@ function renderLoadout() {
       const apply = () => {
         S.loadout = (lo.spec.models || []).map(m => ({ open: false, ...m, iid: ++S.iid }));
         for (const m of S.loadout) colorFor(m.name);
+        S.loadoutName = lo.name;
         renderLoadout(); schedulePlan();
       };
       if (S.loadout.length) confirmReplaceLoad(lo, apply);
@@ -1559,7 +1620,7 @@ let hlModel = null;
 function highlightModel(name) {
   if (hlModel === name) return;
   hlModel = name;
-  renderMachine();
+  highlight($('#machine-svg'), name);
 }
 function renderMachine() {
   const box = $('#machine-box');
@@ -1587,13 +1648,7 @@ function renderMachine() {
     onSegHoverMove: ev => tip(tipEl?.textContent, ev),
     onModelHover: n => {
       if (n === hlModel) return;
-      hlModel = n;
-      // cheap highlight: toggle classes, no redraw (keeps hover state)
-      $('#machine-svg').querySelectorAll('.seg,.mchip').forEach(el => {
-        const m = el.dataset.model;
-        el.classList.toggle('hl', !!n && m === n);
-        el.classList.toggle('dimmed', !!n && m !== n);
-      });
+      highlightModel(n);
     },
   };
   drawOpts.onNodeClick = sel => {
@@ -1762,7 +1817,7 @@ const NP_TIPS = {
   'sec.runtime': { t: 'ollama runtime config',
     b: `the environment the server was started with, parsed from
         <code>OLLAMA_CONF</code> — defaults shown when unset. These
-        knobs decide kv size, ctx caps and GPU spread.` },
+        knobs decide kv size, default ctx and GPU spread.` },
   'ollama.host': { t: 'OLLAMA_HOST',
     b: `IP:port the server binds (default 127.0.0.1:11434) — QuantFit
         talks to this endpoint.`,
@@ -1781,9 +1836,10 @@ const NP_TIPS = {
     s: `on = cheaper long contexts; some archs quietly fall back when
         it's off.` },
   'ollama.ctx': { t: 'OLLAMA_CONTEXT_LENGTH',
-    b: `server-wide num_ctx — every model loads at ≤ this unless a
-        smaller ctx is requested (unset → 4k / 32k / 256k by VRAM).`,
-    s: `kv grows linearly and compute ~quadratically with ctx — a
+    b: `the num_ctx a load gets when it asks for none (unset → 4k / 32k /
+        256k by VRAM). A default, not a ceiling: an explicit num_ctx or a
+        Modelfile parameter goes past it.`,
+    s: `kv and compute both grow with ctx, compute in steps — a
         1m-ctx model can bust on cache, not weights.` },
   'ollama.parallel': { t: 'OLLAMA_NUM_PARALLEL',
     b: `requests one runner serves concurrently — each slot gets its own
@@ -1818,10 +1874,12 @@ const NP_TIPS = {
   'psu.host': { t: 'host rail',
     b: `the cpu this PSU feeds — the silicon behind cpu-served layers
         and cpu-mapped tables.` },
-  'psu.draw': { t: 'estimated peak draw',
-    b: `rough n × 350 W (gpus) + ~175 W (host) — no power sensor on this
-        rig (nvidia-smi power n/a), so it's a planning guess, not a
-        measurement.` },
+  'psu.draw': { t: 'board power',
+    b: `what the card draws right now against its power limit, straight
+        from nvidia-smi. Idle is 10-40 W; decoding sits near the limit.` },
+  'psu.est': { t: 'estimated peak draw',
+    b: `n × 350 W (gpus) + ~175 W (host). This rig reports no power
+        sensor, so it's a planning guess, not a measurement.` },
   'sec.leds': { t: 'status leds',
     b: `three switches that change sizing outcomes — the attention
         kernel, multi-GPU scheduling, and the daemon itself.` },
@@ -1927,8 +1985,8 @@ function nodePopContent(sel) {
       ['host', env.OLLAMA_HOST || '127.0.0.1:11434', 'ollama.host'],
       ['kv cache', env.OLLAMA_KV_CACHE_TYPE || 'f16', 'ollama.kv'],
       ['flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off', 'ollama.fa'],
-      ['ctx cap', env.OLLAMA_CONTEXT_LENGTH
-        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'native', 'ollama.ctx'],
+      ['ctx default', env.OLLAMA_CONTEXT_LENGTH
+        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'by VRAM', 'ollama.ctx'],
       ['num_parallel', env.OLLAMA_NUM_PARALLEL || '1', 'ollama.parallel'],
       ['max loaded', env.OLLAMA_MAX_LOADED_MODELS || 'auto', 'ollama.maxloaded'],
       ['max queue', env.OLLAMA_MAX_QUEUE || '—', 'ollama.maxqueue'],
@@ -1948,10 +2006,14 @@ function nodePopContent(sel) {
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
+    const watts = (hw.gpus || []).filter(g => g.power_w != null);
     out.body = `<div class="np-sec">▸ rails</div>`
       + npRow('accelerators', `${nGpu}× ${esc((hw.gpus?.[0]?.name || 'gpu').replace(/NVIDIA GeForce /, ''))}`, '', 'psu.accel')
       + npRow('host silicon', `${hw.cpu_cores || '?'}c ${esc((hw.cpu_name || '').split(' ').pop() || 'cpu')}`, '', 'psu.host')
-      + npRow('est draw', `~${nGpu * 350 + 175}W peak · no sensor — nvidia-smi power n/a`, 'dim wrap', 'psu.draw')
+      + (watts.length
+        ? watts.map(g => npMeter(`gpu ${g.index}`, g.power_w / (g.power_limit_w || 350),
+            `${g.power_w.toFixed(0)} / ${(g.power_limit_w || 0).toFixed(0)} W`, '', 'psu.draw')).join('')
+        : npRow('est draw', `~${nGpu * 350 + 175} W peak, no power sensor`, 'dim wrap', 'psu.est'))
       + `<div class="np-sec" data-tipid="sec.leds">▸ status leds</div>`
       + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off', '', 'ollama.fa')
       + npRow('spread sched', env.OLLAMA_SCHED_SPREAD === 'true' ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off', '', 'ollama.spread')
@@ -2002,7 +2064,8 @@ async function startVerify() {
     location.hash = '#/verify';
   } catch (e) {
     S.verifying = false;
-    alert(e.message);
+    toast(e.message, true);
+    renderLoadout();
   }
 }
 
@@ -2235,6 +2298,7 @@ async function route() {
   const h = location.hash || '#/';
   document.querySelectorAll('nav a[data-nav]').forEach(a =>
     a.classList.toggle('active', a.getAttribute('href') === h));
+  document.title = `${h.startsWith('#/verify') ? 'verify' : 'fit'} · QuantFit`;
   if (h.startsWith('#/verify')) await renderVerifyView(root);
   else viewFit(root);
 }
@@ -2269,7 +2333,10 @@ function connectSse() {
       setTimeout(pollVerifyStatus, 6500);   // let the DONE state fade
     }
   };
-  es.onerror = () => setTimeout(connectSse, 4000);
+  // EventSource retries by itself; opening another one here doubled the
+  // number of streams on every hiccup until the browser ran out of sockets.
+  // Only a refused handshake (daemon restarted → 502/401) closes it for good.
+  es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(connectSse, 4000); };
 }
 
 async function boot() {
@@ -2288,11 +2355,13 @@ async function boot() {
   S.loadouts = (await api('/api/loadouts')).loadouts || [];
   window.addEventListener('hashchange', route);
   connectSse();
+  restoreLoadout();
   route();
   enterLive();   // live is the default — the board shows real runtime state
-  // refresh hardware + residency every so often
+  // simulating: residency still drifts underneath (live has its own loop)
   setInterval(async () => {
-    try { await loadHw(); await loadModels(); } catch (e) {}
+    if (S.live || document.hidden) return;
+    try { await loadHw(); await loadModels(); paletteIfChanged(); } catch (e) {}
   }, 15000);
 }
 async function loadVerifs() {
@@ -2304,8 +2373,48 @@ async function loadLoadouts() {
   renderLoadout();
 }
 
+const go = h => { location.hash = h; };
+const liveToggle = () => {
+  if ((location.hash || '#/').startsWith('#/verify')) go('#/');
+  S.live ? exitLive() : enterLive();
+};
+function commands() {
+  const add = m => () => { go('#/'); setTimeout(() => addToLoadout(m), 60); };
+  return [
+    { icon: '◉', label: S.live ? 'simulate (leave live)' : 'live: show the real machine', hint: 'l', run: liveToggle },
+    ...S.models.map(m => ({ icon: '+', label: `add ${m.name}`, hint: fmtSizeDec(m.size_gb),
+      run: add({ name: m.name, size_gb: m.size_gb, size_gib: m.size_gib }) })),
+    ...S.ps.filter(p => p.can_unload).map(p => ({ icon: '×', label: `unload ${p.name}`, hint: 'frees VRAM', run: () => confirmUnload(p) })),
+    ...(S.loadouts || []).map(lo => ({ icon: '▣', label: `loadout ${lo.name}`, hint: `${(lo.spec.models || []).length} models`, run: () => {
+      go('#/');
+      exitLive((lo.spec.models || []).map(m => ({ ...m, iid: ++S.iid, open: false })));
+      if (!S.live) { S.loadout = (lo.spec.models || []).map(m => ({ ...m, iid: ++S.iid, open: false })); S.loadout.forEach(m => colorFor(m.name)); renderLoadout(); schedulePlan(); }
+    } })),
+    { icon: '⌕', label: 'search the ollama registry', hint: '/', run: focusSearch },
+    { icon: '≡', label: 'go to verify', hint: 'measured vs predicted', run: () => go('#/verify') },
+    { icon: '≡', label: 'go to fit', run: () => go('#/') },
+    { icon: '?', label: 'keyboard shortcuts', hint: '?', run: () => helpSheet(KEYS) },
+  ];
+}
+function focusSearch() {
+  go('#/');
+  setTimeout(() => {
+    $('.pal-tabs [data-tab=registry]')?.click();
+    $('.pal-search')?.focus();
+  }, 60);
+}
+const KEYS = [['ctrl k', 'command palette'], ['l', 'live / simulate'], ['/', 'search the registry'],
+  ['f', 'fit view'], ['v', 'verify view'], null, ['o', 'optimize the loadout'], ['esc', 'close']];
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(commands, 'add a model, load a loadout…'); return; }
+  if (typing(e) || covered() || e.ctrlKey || e.metaKey || e.altKey) return;
+  const act = { '?': () => helpSheet(KEYS), l: liveToggle, '/': focusSearch, f: () => go('#/'), v: () => go('#/verify'),
+    o: () => $('#btn-optimize')?.click() }[e.key];
+  if (act) { e.preventDefault(); act(); }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
-  const liveToggle = () => S.live ? exitLive() : enterLive();
+  $('#cmdk')?.addEventListener('click', () => palette(commands, 'add a model, load a loadout…'));
   $('#btn-live')?.addEventListener('click', liveToggle);
   $('#btn-live')?.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); liveToggle(); }

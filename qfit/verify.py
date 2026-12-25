@@ -63,7 +63,6 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
     last_ram = _ollama_rss_gb()
     ev(VerifyEvent("phase", msg="baseline snapshot",
                    data={"gpu_used": base_gpu, "rss_gb": last_ram}))
-    pre_ps = {canon_name(m["name"]): m for m in ollama.ps()}
 
     loaded: list[str] = []
     for m in models:
@@ -74,7 +73,9 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
                                "predicted": predictions.get(name, {})}
         did_load = False
         try:
-            resident = pre_ps.get(cname)
+            # asked per model: loading the previous one may have evicted it
+            resident = next((p for p in ollama.ps()
+                             if canon_name(p["name"]) == cname), None)
             # a resident runner only counts if it was loaded with the
             # same ctx — measuring the wrong instance lies about the fit
             if resident is not None and \
@@ -112,8 +113,10 @@ def verify(models: list[ModelReq], predictions: dict[str, dict],
             ps = {canon_name(p["name"]): p for p in ollama.ps()}
             psr = ps.get(cname)
             gpu_now = _gpu_used()
-            delta = {i: round(gpu_now.get(i, 0) - base_gpu.get(i, 0), 2)
-                     for i in gpu_now}
+            # this model's own growth — against the state right before its
+            # load, not the start of the run, or model #2 is billed for #1
+            delta = {i: round(max(0.0, gpu_now[i] - gpu_before.get(i, 0)), 2)
+                     for i in gpu_now} if did_load else {}
             ram_now = _ollama_rss_gb()
             # this model's own RAM footprint = RSS growth since last load;
             # other runners evicting between loads can push it negative —
