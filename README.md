@@ -189,7 +189,7 @@ Calibrated on ollama 0.40.21 and 0.40.25 (2× RTX 3090) against
   layers (gemma4) cap at their window.
 - **compute reserve**: masks and activations, all proportional to the
   *ubatch* ollama picks from the context (512 up to 4k, 1024 below 64k, 2048
-  from there; speculative models stay at 512). On one GPU:
+  from there; less for speculative models). On one GPU:
   `mask + max(3E + 3F, K + 5E)`, with E and F the embedding and feed-forward
   activations and K one layer's keys. Across GPUs the pipeline keeps **four**
   copies of the mask on *each* card, which is why a long context suddenly
@@ -213,14 +213,25 @@ Calibrated on ollama 0.40.21 and 0.40.25 (2× RTX 3090) against
   with summed `parallel` slots, matching real ollama (one runner,
   weights once, KV per slot). Different ctx = genuinely separate loads.
 
-Verified errors on this machine: llama3.1:8b −4.6% @8k, −1.5% @128k
-(split), qwen4-256k:35b-a3b −4.9% (split, 13 GiB PLE in RAM),
-qwen3.8-256k:27b + qwen4-1m:35b-a3b **both 100% GPU** @16k/64k
-(−13.2%/−6.4% — a 33.6 GB model fits in ~21 GiB VRAM because its
-13.1 GiB PLE table stays CPU-mapped),
-gemma4:e2b +22% (multimodal + draft-MTP — note `/api/ps` under-reports
-its `size_vram` ~10×, so verify falls back to the nvidia-smi delta),
-qwen3.5:4b −12% (hybrid), smollm2:135m −0.11 GiB abs.
+Plan vs `ollama ps` on 2× RTX 3090, ollama 0.40.25, 2026-12-25:
+
+| model | ctx | plan | real | |
+|---|---:|---:|---:|---:|
+| llama3.1:8b | 4k | 4.68 | 4.68 GiB | +0.0 % |
+| llama3.1:8b | 64k | 9.22 | 9.22 GiB | +0.0 % |
+| llama3.1:8b (split) | 128k | 18.42 | 18.43 GiB | +0.1 % |
+| bielik-11b | 8k | 7.25 | 7.25 GiB | +0.0 % |
+| smollm2:360m | 2k | 0.73 | 0.74 GiB | +1.4 % |
+| qwen3.8:27b (vision, MTP) | 64k | 19.45 | 18.69 GiB | −3.9 % |
+| qwen4:35b-a3b (MoE, split) | 8k | 21.83 | 20.90 GiB | −4.3 % |
+| qwen3.5:4b (vision, hybrid) | 128k | 6.68 | 6.07 GiB | −9.1 % |
+
+Multimodal models plan higher on purpose: the vision projector really sits on
+the GPU, but `ollama ps` leaves it out. On gemma4 `ps` misses most of the model,
+so `verify` scores against nvidia-smi there. Known miss: close to the edge the
+single-or-split call can differ from ollama's (qwen3.8:27b at 64k was split, the
+plan says one card).
+
 
 Verify also scores **RAM**: `pred ram` (CPU-mapped reservations +
 host buffers) vs actual runner RSS. CPU-mapped weights are lazily-

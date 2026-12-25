@@ -69,7 +69,8 @@ ollama 0.40.21:
   layers hold fixed `inner_size·state_size·4B` state. gemma4 sliding
   layers cap at `sliding_window` with `key_length_swa`.
 - **compute** per device follows llama.cpp's graph, in units of the ubatch
-  (`ubatch()`: 512 ≤4k ctx, 1024 <64k, 2048 above, 512 for MTP/draft models):
+  (`ubatch()`: 512 ≤4k ctx, 1024 <64k, 2048 above; MTP/draft: 1024 ≤64k, then
+  512):
   `mask + max(3E+3F, K+5E)` on one GPU, `4·mask + max(3E+3F, K+10E)` on each
   GPU of a split (pipeline copies), hybrids 11E/14E. It is LINEAR in ctx; the
   old ctx² fit was three regimes seen through one curve and missed
@@ -77,6 +78,8 @@ ollama 0.40.21:
   `sched_reserve` lines; add a row when a new arch disagrees, don't bend the
   constants. Known unknown: llama3.1@100000 once ran with ubatch 1024.
 - **host**: the same masks staged in RAM + ~1.1 GiB runner/CUDA RSS.
+- **token_embd** stays in RAM whenever the model has its own `output.weight`
+  (llama3.1: 0.28 GiB); tied models keep it on the GPU as the output matrix.
 - **CPU-mapped weights**: ollama keeps `per_layer_token_embd` tensors
   (PLE tables, e.g. qwen4exp's 13.1 GiB) in host RAM even at "100% GPU"
   — NOT MoE experts (those all go to VRAM; measured). Full-PLE archs

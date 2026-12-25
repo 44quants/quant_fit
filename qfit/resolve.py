@@ -18,7 +18,7 @@ from .ollama import OllamaClient, base_tag, registry_name
 from .sizing import ModelReq
 
 
-CACHE_V = 3        # bump when meta_to_arch output changes meaning
+CACHE_V = 4        # bump when meta_to_arch output changes meaning
 CACHE_DAYS = 7
 
 
@@ -41,11 +41,9 @@ def local_arch(name: str, ollama: OllamaClient,
     mf_ctx = re.search(r"(?m)^\s*num_ctx\s+([\d.eE+]+)", show.get("parameters") or "")
     name_only, _, tag = name.partition(":")
     tag = tag or "latest"
-    # MoE/PLE? then we need the tensor table from the local blob — some
-    # tensors (per-layer embeddings, PLE token_embd) are CPU-mapped and
-    # don't use VRAM.
-    if models_dir and any(k.endswith("expert_count") or "per_layer" in k
-                          for k in meta):
+    # the tensor table of the local blob tells which tensors (embeddings,
+    # PLE tables) stay CPU-mapped and don't use VRAM
+    if models_dir:
         bp = gguf.local_blob_path(name_only, tag, models_dir)
         if bp:
             try:

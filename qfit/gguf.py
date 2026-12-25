@@ -111,10 +111,13 @@ def cpu_mapped_bytes(tensors: list[dict] | None) -> int:
     # gemma-style full-PLE: per_layer_model_proj exists → token_embd too
     full_ple = any(t["name"] == "per_layer_model_proj.weight"
                    for t in tensors)
+    # the input embedding is a table lookup, done on the CPU; it only takes
+    # VRAM when it doubles as the output matrix (tied weights)
+    untied = any(t["name"] == "output.weight" for t in tensors)
     total = 0
     for t in tensors:
         n = t["name"]
-        if _CPUMAP_RE.search(n) or (full_ple and n == "token_embd.weight"):
+        if _CPUMAP_RE.search(n) or ((full_ple or untied) and n == "token_embd.weight"):
             total += t["bytes"]
     return total
 

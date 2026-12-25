@@ -110,10 +110,12 @@ def kv_cache_gb(m: ModelReq, ctx: int | None = None,
 
 
 def ubatch(m: ModelReq, ctx: int) -> int:
-    """The batch ollama picks for a context. Speculative (MTP/draft) models
-    stay at 512; observed 1024 once at 100k, so this errs on the big side."""
-    if m.draft_layers or ctx <= 4096:
+    """The batch ollama picks for a context. Models with an MTP/draft head get
+    smaller ones; it sometimes goes lower still, so this errs on the big side."""
+    if ctx <= 4096:
         return 512
+    if m.draft_layers:
+        return 1024 if ctx <= 65536 else 512
     return 1024 if ctx < 65536 else 2048
 
 
@@ -368,6 +370,7 @@ def plan(models: list[ModelReq], hw: Hardware,
             _add(ram, m.name, "host", host_compute_gb(m, split) + RUNNER_RSS_GIB)
             if m.cpu_weights_gb > 0.01:
                 _add(ram, m.name, "experts", m.cpu_weights_gb)
+            if m.cpu_weights_gb > 1:       # a plain embedding table is no news
                 warnings.append(
                     f"{m.cpu_weights_gb:.1f} GiB of weights stay CPU-mapped "
                     "in RAM (PLE/expert side-tables)")
