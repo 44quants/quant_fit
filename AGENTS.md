@@ -77,6 +77,9 @@ ollama 0.40.21:
   qwen3.5:4b@256k by 86 %. `tests/test_core.py::Compute` pins 15 measured
   `sched_reserve` lines; add a row when a new arch disagrees, don't bend the
   constants. Known unknown: llama3.1@100000 once ran with ubatch 1024.
+- **eviction**: with other models loaded, ollama unloads them instead of
+  offloading layers (`plan()`: `evicts`, verdict "too big together", fits=False).
+  Measured on one pair only; the threshold is our estimate.
 - **host**: the same masks staged in RAM + ~1.1 GiB runner/CUDA RSS.
 - **token_embd** stays in RAM whenever the model has its own `output.weight`
   (llama3.1: 0.28 GiB); tied models keep it on the GPU as the output matrix.

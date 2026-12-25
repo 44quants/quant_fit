@@ -224,13 +224,19 @@ Plan vs `ollama ps` on 2× RTX 3090, ollama 0.40.25, 2026-12-25:
 | smollm2:360m | 2k | 0.73 | 0.74 GiB | +1.4 % |
 | qwen3.8:27b (vision, MTP) | 64k | 19.45 | 18.69 GiB | −3.9 % |
 | qwen4:35b-a3b (MoE, split) | 8k | 21.83 | 20.90 GiB | −4.3 % |
+| qwen4:35b-a3b (MoE, split) | 64k | 23.95 | 21.35 GiB | −10.9 % |
 | qwen3.5:4b (vision, hybrid) | 128k | 6.68 | 6.07 GiB | −9.1 % |
+| qwen3.5:4b (vision, hybrid) | 8k | 3.63 | 3.01 GiB | −17.1 % |
 
 Multimodal models plan higher on purpose: the vision projector really sits on
 the GPU, but `ollama ps` leaves it out. On gemma4 `ps` misses most of the model,
 so `verify` scores against nvidia-smi there. Known miss: close to the edge the
 single-or-split call can differ from ollama's (qwen3.8:27b at 64k was split, the
 plan says one card).
+
+When a set does not fit together, ollama unloads the earlier model instead of
+offloading layers. The plan says so (`too big together: ollama evicts`). The
+threshold is an estimate, checked against one measured pair.
 
 
 Verify also scores **RAM**: `pred ram` (CPU-mapped reservations +

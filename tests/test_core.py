@@ -189,5 +189,23 @@ class Compute(unittest.TestCase):
                 self.assertAlmostEqual(sizing.host_compute_gb(m, split) * 1024 / host, 1, delta=0.03)
 
 
+class Eviction(unittest.TestCase):
+    """ollama never offloads a model while it can unload another one."""
+    HW = sizing.Hardware(gpus=[sizing.Gpu(i, "RTX 3090", 24.0, 0.6) for i in (0, 1)],
+                         ram_total_gb=62.7, ram_used_gb=8.0)
+    LLAMA = dict(weights_gb=4.58, layers=32, attn_layers=32, kv_heads=8, head_dim=128,
+                 emb=4096, ff=14336, kv_type="q8_0")
+
+    def test_two_long_contexts_evict_and_small_ones_coexist(self):
+        big = sizing.ModelReq(name="big", ctx=131072, **{**self.LLAMA, "weights_gb": 16.0})
+        long = sizing.ModelReq(name="long", ctx=131072, **self.LLAMA)
+        plan = sizing.plan([big, long], self.HW)
+        self.assertFalse(plan["fits"])
+        self.assertIn("evicts", plan["verdict"])
+        self.assertTrue(sizing.plan([long], self.HW)["fits"])
+        small = [sizing.ModelReq(name=n, ctx=8192, **self.LLAMA) for n in "ab"]
+        self.assertEqual(sizing.plan(small, self.HW)["verdict"], "fits on GPU")
+
+
 if __name__ == "__main__":
     unittest.main()

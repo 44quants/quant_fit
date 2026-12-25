@@ -267,7 +267,9 @@ def plan(models: list[ModelReq], hw: Hardware,
                hw.ram_used_gb + ram_reserve_gb)
 
     out_models = []
-    for m in sorted(models, key=total_gb, reverse=True):
+    evicts = False
+    # what is already loaded sits where it sits; the rest lands around it
+    for m in sorted(models, key=lambda m: (m.name not in resident, -total_gb(m))):
         res = resident.get(m.name)
         if res is not None:
             # carve the model's real bytes out of system_gb → its own
@@ -344,8 +346,18 @@ def plan(models: list[ModelReq], hw: Hardware,
                     if layer_gb > 0 else 0.0
                 if frac < 0.999:          # offloading: no pipeline, smaller graphs
                     usable, avail = _spread_usable(m, gslots, pipeline=False)
-                    frac = min(m.offload, avail / layer_gb, 0.998) \
+                    n = max(1, m.layers)  # at least one whole layer goes to RAM
+                    frac = min(m.offload, avail / layer_gb, (n - 1) / n) \
                         if layer_gb > 0 else 0.0
+                # with company, ollama unloads the others rather than offload.
+                # Measured: llama3.1@128k next to qwen3.8:27b@128k, 25.7 GiB
+                # free, 20.6 predicted + a pipeline graph per card → evicted.
+                crowd = (decision_need + (len(gslots) - 1) * _split_compute(m, gslots)
+                         > sum(s.free_gb for s in gslots))
+                if out_models and m.offload >= 1.0 and crowd:
+                    evicts = True
+                    warnings.append("won't fit next to the others: ollama "
+                                    "unloads them to make room")
                 if frac >= 0.999:
                     compute = _place_spread(m, usable, 1.0)
                     split = len(usable) > 1
@@ -421,11 +433,12 @@ def plan(models: list[ModelReq], hw: Hardware,
     gpu_over = any(s.used_gb + s.system_gb > s.capacity_gb for s in gslots)
     any_cpu = any("cpu" in mo["placement"] for mo in out_models)
     verdict = ("over capacity" if (ram_over or gpu_over)
+               else "too big together: ollama evicts" if evicts
                else "partial CPU offload" if any_cpu
                else "fits on GPU")
     return {
         "slots": all_slots,
         "models": out_models,
         "verdict": verdict,
-        "fits": not (ram_over or gpu_over),
+        "fits": not (ram_over or gpu_over or evicts),
     }
