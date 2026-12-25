@@ -1254,8 +1254,7 @@ async function loadLivePlan() {
   for (const m of (p?.models || [])) S.liveCpuMap[m.name] = m.cpu_weights_gb || 0;
 }
 function liveSlots() {
-  // oldest runner process first: bars and chips read in load order, and the
-  // fan hubs take the colour of the first one
+  // oldest runner process first: bars and chips read in load order
   const res = [...liveRows()].sort((a, b) => (a.pids?.[0] ?? Infinity) - (b.pids?.[0] ?? Infinity) || 0);
   res.forEach(m => colorFor(rowKey(m)));   // the board draws before the side panel does
   // per-GPU runner bytes come measured from the runtime providers. Rows

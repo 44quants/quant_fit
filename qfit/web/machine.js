@@ -89,6 +89,7 @@ function flow(rect, key, axis, at, size) {
 // Fans turn with GPU utilisation: still when idle, 720°/s flat out. Angle and
 // speed live outside the svg, so a redraw doesn't snap the blades back, and
 // the speed eases like a rotor with some weight. No loop while all are still.
+const heat = f => f > .85 ? 'var(--red)' : f > .6 ? 'var(--yellow)' : 'var(--accent)';
 const fans = {};
 let fanFrame = 0;
 const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -399,7 +400,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const hwg = live;
     if (hwg && hwg.util_pct != null) {
       const uF = Math.min(1, hwg.util_pct / 100);
-      const uC = uF > .85 ? 'var(--red)' : uF > .6 ? 'var(--yellow)' : 'var(--accent)';
+      const uC = heat(uF);
       const ug = el('g', {}, gg);
       txt(ug, 20, 26, 'util', 'mch-cap');
       txt(ug, 130, 26, `${hwg.util_pct.toFixed(0)}%`, 'mch-cap', 'end').style.fill = uC;
@@ -426,7 +427,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     const fan = fans[g.index] ||= { angle: 0, speed: 0 };
     fan.target = busy > .02 ? 40 + 680 * busy : 0;
     fan.blades = [];
-    const hub = hasModels ? colors[g.segments[0].model] || '#888' : '#39435a';   // first model on the card
+    const hub = live.util_pct != null ? heat(busy) : '#39435a';   // same colour as the util bar
     [gpuW * 0.23, gpuW * 0.335, gpuW * 0.44].forEach(fx => {
       const fg = el('g', { transform: `translate(${fx},${fanY})`, class: 'fan' + (hasModels ? ' on' : '') }, gg);
       el('circle', { r: 32, class: 'fan' + (hasModels ? ' on' : ''), 'stroke-width': 1.4 }, fg);
