@@ -85,16 +85,6 @@ class Hardware(unittest.TestCase):
             g, = hw._nvidia_gpus()
         self.assertEqual((g.vram_gb, g.util_pct, g.power_w, g.temp_c), (96.0, None, None, 41.0))
 
-    def test_env_file_beats_unit(self):
-        hw._memo.clear()
-        with tempfile.NamedTemporaryFile("w") as f:
-            f.write('# x\nOLLAMA_KV_CACHE_TYPE="q8_0"\n'); f.flush()
-            out = 'OLLAMA_KV_CACHE_TYPE=f16 OLLAMA_MODELS=/m "OLLAMA_ORIGINS=a b" HOME=/x'
-            with patch.object(hw, "_run", return_value=out):
-                env = hw.ollama_server_env(f.name)
-        hw._memo.clear()
-        self.assertEqual(env, {"OLLAMA_KV_CACHE_TYPE": "q8_0", "OLLAMA_MODELS": "/m", "OLLAMA_ORIGINS": "a b"})
-
 
 class Server(unittest.TestCase):
     def setUp(self):

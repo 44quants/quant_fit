@@ -115,6 +115,107 @@ def hw():
                      "OLLAMA_MAX_LOADED_MODELS", "OLLAMA_FLASH_ATTENTION")))
 
 
+_LEVEL = {"bad": ("red", "✗"), "warn": ("yellow", "!"), "info": ("blue", "i")}
+_STATE = {"confirmed": "[green]in use[/]", "loaded": "[green]loaded[/]",
+          "restart": "[yellow]restart needed[/]", "changed": "[yellow]file is newer[/]",
+          "rejected": "[red]ignored by ollama[/]", "stopped": "[dim]not running[/]",
+          "default": "[dim]default[/]"}
+
+
+@app.command()
+def config(name: Optional[str] = typer.Argument(None, help="one setting, e.g. keep_alive or CUDA_CACHE_PATH"),
+           all_: bool = typer.Option(False, "--all", "-a", help="also list settings left at their default"),
+           check: bool = typer.Option(False, "--check", help="exit 2 when a check needs attention"),
+           as_json: bool = typer.Option(False, "--json", help="machine-readable report")):
+    """Every ollama setting, the file it comes from, and what is wrong. Read-only."""
+    r = State(_cfg()).ollama_config()
+    label = {s["id"]: s["label"] for s in r["sources"]}
+    trouble = any(c["level"] != "info" for c in r["checks"])
+    rows = r["vars"]
+    if name:
+        want = name.upper().replace("-", "_")
+        rows = ([v for v in rows if v["name"].upper() == want]
+                or [v for v in rows if want in v["name"].upper()])
+        if not rows:
+            con.print(f"[red]no setting matches {escape(name)}[/] — `qfit config --all` lists them")
+            raise typer.Exit(1)
+    if as_json:
+        print(json.dumps({**r, "vars": rows}, indent=2))
+    elif name and len(rows) == 1:
+        _print_setting(rows[0], label)
+    else:
+        _print_config(r, rows, label, all_ or bool(name), brief=bool(name))
+    if check and trouble:
+        raise typer.Exit(2)
+
+
+def _print_setting(v: dict, label: dict[str, str]) -> None:
+    con.print(f"[bold]{v['name']}[/] = " + (escape(v["value"]) if v["set"]
+              else f"[dim]{escape(v['running'] or v['default'] or 'not set')} (default)[/]")
+              + (f"  [dim]{v['human']}[/]" if v["human"] else ""), highlight=False)
+    if v["what"]:
+        con.print(f"  {escape(v['what'])}", highlight=False)
+    con.print(f"  {_STATE[v['state']]}"
+              + (f"  [dim]server reports {escape(v['running'])}[/]" if v["running"] and v["set"] else ""),
+              highlight=False)
+    for d in reversed(v["defs"]):
+        where = (d["source"] if d["source"].startswith("/") else label[d["source"]]) + (
+            f":{d['line']}" if d["line"] else "")
+        con.print(f"  {'[green]wins[/]      ' if d['wins'] else '[dim]overridden[/]'}  "
+                  f"{escape(where)}  {escape(d['value'])}", highlight=False, soft_wrap=True)
+    if v["edit"]["cmds"]:
+        con.print("  [dim]to change:[/] " + escape(" && ".join(v["edit"]["cmds"])),
+                  highlight=False, soft_wrap=True)
+
+
+def _print_config(r: dict, rows: list[dict], label: dict[str, str],
+                  every: bool, brief: bool) -> None:
+    s, c = r["service"], r["cuda_cache"]
+    if not brief:
+        up = (f"running since {datetime.fromtimestamp(s['since']):%Y-%m-%d %H:%M}"
+              if s["since"] else "running") if s["running"] else "[red]not running[/]"
+        con.print(f"[bold]{s['unit'] or 'ollama'}[/]  {up}"
+                  + (f"  [dim]as {s['user']}, pid {s['pid']}[/]" if s["pid"] and s["user"] else "")
+                  + ("" if s["network_open"] is None or not s["running"] else "  [yellow]open to the network[/]"
+                     if s["network_open"] else "  [green]only this machine can reach it[/]"),
+                  highlight=False)
+        for x in r["checks"]:
+            col, mark = _LEVEL[x["level"]]
+            con.print(f"[{col}]{mark}[/] {escape(x['title'])}\n  [dim]{escape(x['detail'])}[/]", highlight=False)
+            for cmd in x["cmds"]:
+                con.print(f"    {escape(cmd)}", highlight=False, soft_wrap=True)
+        con.print("\n[dim]read in this order, the last one wins:[/]")
+        for i, x in enumerate(r["sources"]):
+            n = f"{x['wins']} in effect" + (f", {x['sets'] - x['wins']} overridden" if x["sets"] > x["wins"] else "")
+            n += "".join(f", adds {f}" for f in x["includes"])
+            con.print(f"  {i}. {x['path'] or x['label']}  [dim]{n if x['exists'] else 'missing'}[/]",
+                      highlight=False, soft_wrap=True)
+        if c["path"]:
+            used = f"{c['used_bytes'] / 1e6:.0f} MB used of {c['effective_limit_bytes'] / 1024**3:g} GiB" \
+                if c["used_bytes"] is not None else "size unknown"
+            con.print(f"\n[dim]CUDA kernel cache:[/] {escape(c['path'])}  "
+                      + (used if c["exists"] else "[red]missing[/]" if c["exists"] is False else used), highlight=False)
+        con.print()
+    t = Table(box=None, padding=(0, 2, 0, 0), header_style="dim")
+    t.add_column("setting", no_wrap=True)
+    t.add_column("value", overflow="fold")
+    t.add_column("from", no_wrap=True)
+    t.add_column("status", no_wrap=True)
+    for g in r["groups"]:
+        mine = [v for v in rows if v["group"] == g["id"] and (v["set"] or every)]
+        if mine:
+            t.add_row(f"[magenta]{g['title']}[/]")
+        for v in mine:
+            line = next((d["line"] for d in v["defs"] if d["wins"]), None)
+            shown = v["value"] if v["set"] else (v["running"] or v["default"] or "—")
+            t.add_row(f"  {v['name']}", Text(shown + (f"  ({v['human']})" if v["human"] else ""),
+                                             style="" if v["set"] else "dim", overflow="fold"),
+                      label[v["source"]] + (f":{line}" if line else ""), _STATE[v["state"]])
+    con.print(t)
+    if not brief:
+        con.print("[dim]qfit config NAME explains one setting · --all adds defaults · --json for scripts[/]")
+
+
 @app.command()
 def models():
     """List local models with arch + resident state."""

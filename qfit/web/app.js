@@ -1,7 +1,8 @@
 // QuantFit UI — model palette → machine → loadout → verify.
-// Dependency-free. Views: #/ (fit), #/verify.
+// Dependency-free. Views: #/ (fit), #/verify, #/config[/SETTING].
 import { drawMachine, highlight, partFill, fmtSize, fmtSizeDec } from './machine.js';
 import { esc, palette, helpSheet, typing, covered } from './ui.js';
+import { renderConfig, srcChip, winLine, originText, trouble, mb } from './config.js';
 
 const PALETTE = ['#5eead4', '#a78bfa', '#60a5fa', '#4ade80', '#facc15',
                  '#f472b6', '#22d3ee', '#fb923c', '#c084fc', '#34d399'];
@@ -20,6 +21,7 @@ const S = window.QFIT = {
   regQuery: '', regResults: [], regTags: {},   // name -> [tags]
   verifying: false, verifyLog: [], verifyArm: 0, verifs: [],
   serverKv: 'q8_0', serverCtx: 0,
+  cfg: null,              // /api/ollama/config — null on a daemon without it
 };
 
 const $ = sel => document.querySelector(sel);
@@ -328,11 +330,20 @@ function tipRich(anchor) {
   if (!T) return;
   const el = _mkTip();
   el.classList.add('rich');
-  el.innerHTML = `<div class="tt-t">${anchor.dataset.tipc ? esc(anchor.dataset.tipc) : T.t}</div>`
-    + (T.b ? `<div class="tt-b">${T.b}</div>` : '')
+  const v = cfgVar(anchor.dataset.var);
+  el.innerHTML = `<div class="tt-t">${anchor.dataset.tipc ? esc(anchor.dataset.tipc) : T.t || esc(v?.name)}</div>`
+    + (T.b || v?.what ? `<div class="tt-b">${T.b || esc(v.what)}</div>` : '')
+    + (v ? `<div class="tt-o">${esc(originText(S.cfg, v))}</div>` : '')
     + (T.s ? `<div class="tt-s">${T.s}</div>` : '');
   el.classList.remove('hidden');
   const r = anchor.getBoundingClientRect(), w = el.offsetWidth;
+  // beside the inspector when there is room — above, it hides the other rows
+  const pop = anchor.closest('.npop')?.getBoundingClientRect();
+  if (pop && pop.left - w - 10 > 0) {
+    el.style.left = pop.left - w - 8 + 'px';
+    el.style.top = Math.max(6, Math.min(r.top - 8, innerHeight - el.offsetHeight - 6)) + 'px';
+    return;
+  }
   el.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + 'px';
   const above = r.top - el.offsetHeight - 7;
   el.style.top = Math.min(above > 4 ? above : r.bottom + 7, innerHeight - el.offsetHeight - 6) + 'px';
@@ -377,6 +388,21 @@ async function loadHw() {
   S.serverKv = env.OLLAMA_KV_CACHE_TYPE || 'f16';
   S.serverCtx = parseInt(env.OLLAMA_CONTEXT_LENGTH || '0') || 0;
   renderNavStatus();
+}
+// ollama's settings with their origin. They change when an admin edits a file,
+// so a slow poll is plenty.
+const cfgVar = n => n && S.cfg?.vars.find(v => v.name === n);
+const envOn = v => v != null && !/^(0|f|false|)$/i.test(String(v).trim());   // Go's ParseBool
+function setCfg(c) {
+  S.cfg = c;
+  const n = trouble(c), b = $('#cfg-badge');
+  if (!b) return;
+  b.textContent = n;
+  b.classList.toggle('hidden', !n);
+  b.dataset.tip = `${n} ollama setting${n === 1 ? ' needs' : 's need'} attention`;
+}
+async function loadCfg() {
+  try { setCfg(await api('/api/ollama/config')); } catch { /* older daemon: no origins */ }
 }
 const rowKey = m => m?.key || m?.name || '';
 const liveRows = () => {
@@ -1671,6 +1697,7 @@ function renderMachine() {
     renderNodePop();
   };
   drawOpts.displayName = dispName;
+  drawOpts.configWarnings = trouble(S.cfg);
   drawMachine($('#machine-svg'), S.hw, slots, S.colors, drawOpts);
   renderNodePop();
 }
@@ -1680,8 +1707,10 @@ const abar = (f, w = 20) => {
   f = Math.max(0, Math.min(1, f));
   return '█'.repeat(Math.round(f * w)).padEnd(w, '░');
 };
-const npRow = (k, v, cls = '', tip) =>
-  `<div class="np-row"${tip ? ` data-tipid="${tip}"` : ''}><span class="k">${k}</span><i></i><b class="${cls}">${v}</b></div>`;
+const npRow = (k, v, cls = '', tip, name) =>
+  `<div class="np-row"${tip ? ` data-tipid="${tip}"` : ''}${cfgVar(name) ? ` data-var="${name}"` : ''}><span class="k">${k}</span><i></i><b class="${cls}">${v}</b>${npSrc(name)}</div>`;
+// which file a setting comes from
+const npSrc = name => { const v = cfgVar(name); return v ? srcChip(S.cfg, v.source, winLine(v)) : ''; };
 // metered row: bar hugs the label (fixed column) so bars across rows line up
 const npMeter = (k, frac, text, cls = '', tip) =>
   `<div class="np-row"${tip ? ` data-tipid="${tip}"` : ''}><span class="k">${k}</span><span class="nb">${abar(frac)}</span><i></i><b class="${cls}">${text}</b></div>`;
@@ -1829,9 +1858,9 @@ const NP_TIPS = {
     b: `layer download progress — mirrored in the palette; nothing to
         size until it lands.` },
   'sec.runtime': { t: 'ollama runtime config',
-    b: `the environment the server was started with, parsed from
-        <code>OLLAMA_CONF</code> — defaults shown when unset. These
-        knobs decide kv size, default ctx and GPU spread.` },
+    b: `every setting with the file and line it comes from. Click a row
+        for its full story: what it overrides, what the running server
+        uses and how to change it.` },
   'ollama.host': { t: 'OLLAMA_HOST',
     b: `IP:port the server binds (default 127.0.0.1:11434) — QuantFit
         talks to this endpoint.`,
@@ -1877,10 +1906,11 @@ const NP_TIPS = {
         roomiest one.`,
     s: `on = big models split ∝ free VRAM; off = prefer single-card
         fits.` },
-  'ollama.env': { t: 'ollama env var',
-    b: `passed straight through from <code>OLLAMA_CONF</code> — not one
-        of the sizing-critical vars above.`,
-    s: `see <code>ollama serve --help</code> for the full catalog.` },
+  'ollama.env': {},       // title and text come from the settings report
+  'cuda.cache': { t: 'cuda kernel cache',
+    b: `compiled GPU code. A model whose kernels are here loads in
+        seconds; without the cache every load compiles them again,
+        about 50 s.` },
   // -------------------------------------------------- psu
   'psu.accel': { t: 'accelerator rail',
     b: `the GPUs this PSU feeds — each can pull ~350 W under load, and a
@@ -1993,30 +2023,38 @@ function nodePopContent(sel) {
     if (pulling.length)
       out.body += `<div class="np-sec" data-tipid="disk.pull">▸ pulling now</div>` + pulling.map(([n, v]) =>
         npRow(esc(dispName(n)), `${v.pct ?? '…'}%${v.total_gb ? ` · ${fmtSizeDec(v.done_gb)} / ${fmtSizeDec(v.total_gb)}` : ''}`, 'warn', 'disk.pull')).join('');
-    // THE one place ollama runtime config lives — curated values with
-    // defaults filled in, plus any configured vars not curated
+    // the short list of ollama settings; the Config view has all of them
+    const running = n => env[n] ?? cfgVar(n)?.running;
+    const onOff = n => running(n) == null ? 'auto' : envOn(running(n)) ? 'on' : 'off';
     const rt = [
-      ['host', env.OLLAMA_HOST || '127.0.0.1:11434', 'ollama.host'],
-      ['kv cache', env.OLLAMA_KV_CACHE_TYPE || 'f16', 'ollama.kv'],
-      ['flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? 'on' : 'off', 'ollama.fa'],
+      ['host', env.OLLAMA_HOST || '127.0.0.1:11434', 'ollama.host', 'OLLAMA_HOST'],
+      ['kv cache', env.OLLAMA_KV_CACHE_TYPE || 'f16', 'ollama.kv', 'OLLAMA_KV_CACHE_TYPE'],
+      ['flash attn', onOff('OLLAMA_FLASH_ATTENTION'), 'ollama.fa', 'OLLAMA_FLASH_ATTENTION'],
       ['ctx default', env.OLLAMA_CONTEXT_LENGTH
-        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'by VRAM', 'ollama.ctx'],
-      ['num_parallel', env.OLLAMA_NUM_PARALLEL || '1', 'ollama.parallel'],
-      ['max loaded', env.OLLAMA_MAX_LOADED_MODELS || 'auto', 'ollama.maxloaded'],
-      ['max queue', env.OLLAMA_MAX_QUEUE || '—', 'ollama.maxqueue'],
-      ['keep_alive', env.OLLAMA_KEEP_ALIVE || '5m', 'ollama.keepalive'],
-      ['sched spread', env.OLLAMA_SCHED_SPREAD === 'true' ? 'on' : 'off', 'ollama.spread'],
+        ? Number(env.OLLAMA_CONTEXT_LENGTH).toLocaleString() + ' tok' : 'by VRAM', 'ollama.ctx', 'OLLAMA_CONTEXT_LENGTH'],
+      ['num_parallel', env.OLLAMA_NUM_PARALLEL || '1', 'ollama.parallel', 'OLLAMA_NUM_PARALLEL'],
+      ['max loaded', env.OLLAMA_MAX_LOADED_MODELS || 'auto', 'ollama.maxloaded', 'OLLAMA_MAX_LOADED_MODELS'],
+      ['max queue', env.OLLAMA_MAX_QUEUE || '512', 'ollama.maxqueue', 'OLLAMA_MAX_QUEUE'],
+      ['keep_alive', env.OLLAMA_KEEP_ALIVE || '5m', 'ollama.keepalive', 'OLLAMA_KEEP_ALIVE'],
+      ['sched spread', onOff('OLLAMA_SCHED_SPREAD'), 'ollama.spread', 'OLLAMA_SCHED_SPREAD'],
     ];
+    const curated = new Set(['OLLAMA_MODELS', ...rt.map(r => r[3])]);
     out.body += `<div class="np-sec" data-tipid="sec.runtime">▸ ollama runtime — v${esc(hw.ollama_version || '?')}${hw.ollama_up ? '' : ' · DOWN'}</div>`
-      + rt.map(([k, v, tip]) => npRow(k, esc(v), 'dim', tip)).join('');
-    const curated = new Set(['OLLAMA_HOST', 'OLLAMA_MODELS', 'OLLAMA_KV_CACHE_TYPE',
-      'OLLAMA_FLASH_ATTENTION', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_NUM_PARALLEL',
-      'OLLAMA_MAX_LOADED_MODELS', 'OLLAMA_MAX_QUEUE', 'OLLAMA_KEEP_ALIVE',
-      'OLLAMA_SCHED_SPREAD']);
-    out.body += Object.entries(env).filter(([k]) => !curated.has(k))
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => npRow(k.replace(/^OLLAMA_/, '').toLowerCase(), esc(v), 'dim', 'ollama.env'))
-      .join('');
+      + (cfgVar('OLLAMA_MODELS') ? npRow('models in', esc(hw.ollama_models_dir), 'dim cut', 'ollama.env', 'OLLAMA_MODELS') : '')
+      + rt.map(([k, v, tip, name]) => npRow(k, esc(v), 'dim', tip, name)).join('')
+      + Object.entries(env).filter(([k]) => !curated.has(k))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => npRow(k.replace(/^OLLAMA_/, '').toLowerCase(), esc(cfgVar(k)?.value ?? v), 'dim', cfgVar(k) ? 'ollama.env' : '', k))
+        .join('');
+    const kc = S.cfg?.cuda_cache;
+    if (kc?.path) out.body += `<div class="np-sec" data-tipid="cuda.cache">▸ cuda kernel cache</div>`
+      + npRow('folder', esc(kc.path) + (kc.exists === false ? ' <span class="bad">missing</span>' : ''), 'dim cut', 'ollama.env', 'CUDA_CACHE_PATH')
+      + npRow('used', `${mb(kc.used_bytes)} of ${mb(kc.effective_limit_bytes)}`, 'dim', 'ollama.env', 'CUDA_CACHE_MAXSIZE');
+    if (S.cfg) {
+      const n = trouble(S.cfg);
+      out.body += (n ? `<div class="np-warn">! ${esc(S.cfg.checks[0].title)}${n > 1 ? `, and ${n - 1} more` : ''}</div>` : '')
+        + '<button class="np-go">all settings and where they come from →</button>';
+    } else out.body += '<div class="np-warn">restart qfit serve to see where these come from</div>';
   } else if (sel.kind === 'psu') {
     out.title = 'PSU · POWER DELIVERY';
     const nGpu = (hw.gpus || []).length;
@@ -2029,8 +2067,8 @@ function nodePopContent(sel) {
             `${g.power_w.toFixed(0)} / ${(g.power_limit_w || 0).toFixed(0)} W`, '', 'psu.draw')).join('')
         : npRow('est draw', `~${nGpu * 350 + 175} W peak, no power sensor`, 'dim wrap', 'psu.est'))
       + `<div class="np-sec" data-tipid="sec.leds">▸ status leds</div>`
-      + npRow('flash attn', env.OLLAMA_FLASH_ATTENTION === 'true' ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off', '', 'ollama.fa')
-      + npRow('spread sched', env.OLLAMA_SCHED_SPREAD === 'true' ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off', '', 'ollama.spread')
+      + npRow('flash attn', envOn(env.OLLAMA_FLASH_ATTENTION ?? cfgVar('OLLAMA_FLASH_ATTENTION')?.running) ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off', '', 'ollama.fa')
+      + npRow('spread sched', envOn(env.OLLAMA_SCHED_SPREAD) ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off', '', 'ollama.spread')
       + npRow('ollama', esc(`v${hw.ollama_version || '?'} · ${hw.ollama_up ? 'up' : 'DOWN'}`), hw.ollama_up ? 'ok' : 'bad', 'psu.ollama')
       + `<div class="np-sec" data-tipid="sec.verdict">▸ verdict</div>`
       + npRow('the fit', esc(S.plan?.verdict || 'no loadout'), (S.plan?.fits ? 'ok' : 'warn') + ' wrap', 'psu.fit');
@@ -2050,7 +2088,13 @@ function renderNodePop() {
   const c = nodePopContent(S.nodePop);
   if (!p) {
     p = H('div', 'npop'); p.id = 'node-pop';
-    p.addEventListener('click', ev => ev.stopPropagation());
+    p.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const row = ev.target.closest('[data-var]');
+      if (!row && !ev.target.closest('.np-go')) return;
+      S.nodePop = null; tip('');
+      go('#/config' + (row ? '/' + row.dataset.var : ''));
+    });
     stage.appendChild(p);
   }
   p.innerHTML = `<div class="np-head"><span>▓▒░ ${c.title}</span><span class="np-x">×</span></div>`
@@ -2311,9 +2355,10 @@ async function route() {
   const root = $('#app');
   const h = location.hash || '#/';
   document.querySelectorAll('nav a[data-nav]').forEach(a =>
-    a.classList.toggle('active', a.getAttribute('href') === h));
-  document.title = `${h.startsWith('#/verify') ? 'verify' : 'fit'} · QuantFit`;
+    a.classList.toggle('active', a.dataset.nav === (h.match(/^#\/(\w+)/)?.[1] || 'fit')));
+  document.title = `${h.match(/^#\/(verify|config)/)?.[1] || 'fit'} · QuantFit`;
   if (h.startsWith('#/verify')) await renderVerifyView(root);
+  else if (h.startsWith('#/config')) await renderConfig(root, { api, onData: setCfg, name: decodeURIComponent(h.split('/')[2] || '') });
   else viewFit(root);
 }
 
@@ -2374,6 +2419,8 @@ async function boot() {
   S.loadouts = (await api('/api/loadouts')).loadouts || [];
   window.addEventListener('hashchange', route);
   connectSse();
+  loadCfg().then(renderMachine);
+  setInterval(() => { if (!document.hidden && !location.hash.startsWith('#/config')) loadCfg(); }, 30000);
   restoreLoadout();
   route();
   enterLive();   // live is the default — the board shows real runtime state
@@ -2394,7 +2441,7 @@ async function loadLoadouts() {
 
 const go = h => { location.hash = h; };
 const liveToggle = () => {
-  if ((location.hash || '#/').startsWith('#/verify')) go('#/');
+  if (/^#\/(verify|config)/.test(location.hash)) go('#/');
   S.live ? exitLive() : enterLive();
 };
 function commands() {
@@ -2412,6 +2459,8 @@ function commands() {
     { icon: '⌕', label: 'search the ollama registry', hint: '/', run: focusSearch },
     { icon: '≡', label: 'go to verify', hint: 'measured vs predicted', run: () => go('#/verify') },
     { icon: '≡', label: 'go to fit', run: () => go('#/') },
+    { icon: '≡', label: 'go to config', hint: 'ollama settings and their files', run: () => go('#/config') },
+    ...(S.cfg?.vars || []).filter(v => v.set).map(v => ({ icon: '⚙', label: v.name, hint: v.value.slice(0, 40), run: () => go(`#/config/${v.name}`) })),
     { icon: '?', label: 'keyboard shortcuts', hint: '?', run: () => helpSheet(KEYS) },
   ];
 }
@@ -2423,11 +2472,11 @@ function focusSearch() {
   }, 60);
 }
 const KEYS = [['ctrl k', 'command palette'], ['l', 'live / simulate'], ['/', 'search the registry'],
-  ['f', 'fit view'], ['v', 'verify view'], null, ['o', 'optimize the loadout'], ['esc', 'close']];
+  ['f', 'fit view'], ['v', 'verify view'], ['c', 'config view'], null, ['o', 'optimize the loadout'], ['esc', 'close']];
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(commands, 'add a model, load a loadout…'); return; }
   if (typing(e) || covered() || e.ctrlKey || e.metaKey || e.altKey) return;
-  const act = { '?': () => helpSheet(KEYS), l: liveToggle, '/': focusSearch, f: () => go('#/'), v: () => go('#/verify'),
+  const act = { '?': () => helpSheet(KEYS), l: liveToggle, '/': focusSearch, f: () => go('#/'), v: () => go('#/verify'), c: () => go('#/config'),
     o: () => $('#btn-optimize')?.click() }[e.key];
   if (act) { e.preventDefault(); act(); }
 });

@@ -16,7 +16,6 @@ import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import time
@@ -341,18 +340,6 @@ def _cpu_load() -> tuple[float, tuple[float, float, float]]:
     return round(pct, 1), tuple(round(x, 2) for x in la)
 
 
-def _unit_env() -> dict[str, str]:
-    """OLLAMA_* from the systemd unit and its drop-ins — where the official
-    Linux installer tells people to put them."""
-    out = _run(["systemctl", "show", "ollama", "-p", "Environment", "--value"], 5) or ""
-    try:
-        words = shlex.split(out)
-    except ValueError:
-        words = out.split()
-    return dict(w.split("=", 1) for w in words
-                if w.startswith("OLLAMA_") and "=" in w)
-
-
 # where the server keeps blobs when OLLAMA_MODELS is not set
 _MODEL_DIRS = ("~/.ollama/models", "/usr/share/ollama/.ollama/models",
                "/var/lib/ollama/.ollama/models", "/var/lib/ollama")
@@ -369,18 +356,11 @@ def _default_models_dir() -> str:
     return ""
 
 
-def _ollama_env(conf_path: str) -> dict[str, str]:
-    """Server env: systemd unit, then the EnvironmentFile on top (systemd's
-    own precedence), then a guess for the models dir."""
-    env = dict(_cached("unit_env", 30, _unit_env))
-    try:
-        for line in Path(conf_path).read_text().splitlines():
-            line = line.strip()
-            if line.startswith("OLLAMA_") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip().strip('"').strip("'")
-    except OSError:
-        pass
+def ollama_server_env(conf_path: str = "/etc/ollama.conf") -> dict[str, str]:
+    """OLLAMA_* the server is configured with (ollama_config.py knows from
+    where), plus a guess for the models dir."""
+    from .ollama_config import server_env
+    env = server_env(conf_path)
     if not env.get("OLLAMA_MODELS"):
         found = _cached("models_dir", 30, _default_models_dir)
         if found:
@@ -397,7 +377,7 @@ def detect(cfg: Config | None = None) -> Hardware:
     hw.cpu_name, hw.cpu_cores, hw.cpu_threads = _cached("cpu", 3600, _cpu)
     hw.cpu_pct, (hw.load1, hw.load5, hw.load15) = _cpu_load()
     hw.os_name = f"{platform.system()} {platform.release()}".strip()
-    env = _ollama_env(cfg.ollama_conf)
+    env = ollama_server_env(cfg.ollama_conf)
     models_dir = env.get("OLLAMA_MODELS", "")
     hw.ollama_models_dir = models_dir
     # disk free on the models filesystem (fallback: home)
@@ -412,7 +392,3 @@ def detect(cfg: Config | None = None) -> Hardware:
         except OSError:
             continue
     return hw
-
-
-def ollama_server_env(conf_path: str = "/etc/ollama.conf") -> dict[str, str]:
-    return _ollama_env(conf_path)

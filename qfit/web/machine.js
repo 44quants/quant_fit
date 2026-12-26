@@ -348,6 +348,9 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
         `↓ pulling ${pullNames[0]} ${p0.pct ?? ''}%` +
         (p0.total_gb > 0 ? ` · ${fmtSizeDec(p0.done_gb)} / ${fmtSizeDec(p0.total_gb)}` : ''),
         'mch-cap').style.fill = 'var(--orange)';
+  } else if (opts.configWarnings) {
+    txt(disk, 46, 94, `! ${opts.configWarnings} ollama setting${opts.configWarnings > 1 ? 's' : ''} to check`, 'mch-cap')
+      .style.fill = 'var(--yellow)';
   }
 
   const psuY = stY + stH + 14, psuH = 64;

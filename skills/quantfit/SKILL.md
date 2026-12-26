@@ -1,6 +1,6 @@
 ---
 name: quantfit
-description: Drive QuantFit — predict how ollama models fit GPU VRAM/RAM/CPU before loading, and verify by loading for real. Use when asked to size local models, check if a model or loadout fits the hardware, plan GPU/RAM distribution, compare quants/ctx sizes, or verify predictions against real ollama loads. Triggers: "will X fit", "size this model", "how much VRAM does X need", quantfit, qfit, "fit these models", model sizing, KV cache size, CPU offload.
+description: Drive QuantFit — predict how ollama models fit GPU VRAM/RAM/CPU before loading, and verify by loading for real. Use when asked to size local models, check if a model or loadout fits the hardware, plan GPU/RAM distribution, compare quants/ctx sizes, or verify predictions against real ollama loads. Triggers: "will X fit", "size this model", "how much VRAM does X need", quantfit, qfit, "fit these models", model sizing, KV cache size, CPU offload. Also for ollama configuration questions: "where is OLLAMA_X set", "why does my ollama setting not work", "ollama config", keep-alive, slow model loads, CUDA cache.
 ---
 
 # QuantFit — agent playbook
@@ -30,6 +30,21 @@ qfit fit gemma4:e2b-it-q4_K_M --kv q4_0 --offload 0.5
 Reads: `fits` verdict, per-slot `segments` (gpu0/gpu1/ram, part =
 weights|kv|state|compute|host|experts), per-model `warnings`
 (clamps, CPU offload, CPU-mapped side-tables, will-download).
+
+### ollama configuration
+
+```bash
+qfit config                     # all settings, file:line, checks with fix commands
+qfit config OLLAMA_HOST         # one setting: value, what it overrides, how to change it
+qfit config --check --json      # exit 2 = something needs attention
+```
+
+Start here before editing any ollama file: the settings are spread over a unit,
+drop-ins and env files, and an env file beats `override.conf`. Change the file
+that `edit.path` names. `state`: `confirmed` = the running server reports it ·
+`loaded` = file unchanged since start · `restart`/`changed` = edited since, restart ·
+`rejected` = ollama ignored the value (typo). Edits need sudo and a restart that
+cuts off running requests, so give the user the commands.
 
 ### Verify against hardware
 

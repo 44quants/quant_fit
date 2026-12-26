@@ -18,10 +18,9 @@ reason.
   `~/.config/quantfit/token` (`qfit token` prints it + login URL;
   `qfit token --rotate` invalidates it and mints a new one — applies to
   running daemons on the next request, no restart).
-- **Config**: `~/.config/quantfit/config.toml`; ollama server env is
-  parsed from `OLLAMA_CONF` (default `/etc/ollama.conf`) — KV type,
-  DEFAULT ctx (`OLLAMA_CONTEXT_LENGTH` is a default, not a cap: an explicit
-  num_ctx beats it), sched-spread etc. The unit's own Environment is read too.
+- **Config**: `~/.config/quantfit/config.toml`. ollama's own settings come
+  from `qfit/ollama_config.py` (see "ollama settings" below).
+  `OLLAMA_CONTEXT_LENGTH` is a default, not a cap: an explicit num_ctx beats it.
 - **DB**: `~/.local/share/quantfit/qfit.db` — verifications + saved
   loadouts. GGUF-header cache: `<data_dir>/gguf-cache/`. Data dir is
   relocatable via `data_dir` in config.toml (this machine:
@@ -34,10 +33,12 @@ uv run qfit hw | models | search <q> | tags <name>
 uv run qfit fit <model...> [--ctx N] [--kv q8_0] [--offload f] [--parallel n]
 uv run qfit verify <model...> [--ctx N] [--keep]   # loads for real!
 uv run qfit pull <name> ; qfit ps ; qfit unload <name>
+uv run qfit config [NAME] [--all] [--check] [--json]   # ollama settings + origin
 uv run qfit token ; qfit serve [--port N] [--open]
 uv run qfit service [show|install|uninstall]   # systemd user unit
 ```
 `fit --json` prints the plan; exit code 2 = does not fit.
+`config --check` exits 2 when a check needs attention.
 
 `verify` LOADS the models in ollama (pulls them if missing) and scores
 predicted `size_vram` vs `/api/ps`. It unloads afterwards unless --keep.
@@ -47,6 +48,8 @@ predicted `size_vram` vs `/api/ps`. It unloads afterwards unless --keep.
 ```bash
 TOKEN=$(cat ~/.config/quantfit/token); H="Authorization: Bearer $TOKEN"
 curl -H "$H" :8401/api/hw            # detected hardware + ollama env
+curl -H "$H" :8401/api/ollama/config    # every setting: value, file:line, overrides, checks
+curl -H "$H" :8401/api/ollama/contexts  # default ctx per model and what decides it
 curl -H "$H" :8401/api/models        # palette: installed + normalized ollama ps rows
 curl -H "$H" :8401/api/runtime       # runtime-neutral live instances (ollama + llama.cpp)
 curl -H "$H" -X POST :8401/api/plan -d '{"models":[{"name":"llama3.1:8b","ctx":8192}]}'
@@ -57,6 +60,35 @@ curl -H "$H" -X POST :8401/api/verify -d '{"models":[...],"keep_loaded":false}'
 curl -H "$H" :8401/api/verifications | :8401/api/loadouts
 curl -N -H "$H" :8401/api/events     # SSE: pull/verify progress
 ```
+
+## ollama settings (ollama_config.py) — where does a value come from?
+
+Read-only by design: QuantFit shows commands, the admin runs them.
+
+- **Precedence** (weakest first): built-in < `Environment=` in the unit, then
+  drop-ins < each `EnvironmentFile=` in order. An EnvironmentFile beats EVERY
+  `Environment=` line, also one in `override.conf`. So on this machine
+  `/etc/ollama-cuda.conf` > `/etc/ollama.conf` > `override.conf`.
+- **Proof from the running server**: `/proc/<pid>/environ` if readable, else the
+  `server config` line in the journal of the current InvocationID. That line
+  holds parsed values, hence the states `confirmed`, `restart` (file newer than
+  the process), `rejected` (file older, value differs: a typo such as `-1:`),
+  `loaded`/`changed` (ollama doesn't log it, judged by mtime).
+- `config.toml: ollama_conf` counts only without a systemd unit, or when set to
+  something other than the default.
+- **Network**: `service.listen`/`network_open` come from the kernel
+  (`/proc/net/tcp`), not from the files. Keep OLLAMA_HOST in `/etc/ollama.conf` only.
+- New variable → add a row to `KNOWN` (group, kind, default, text). `kind`
+  decides how file and server values are compared.
+- **CUDA kernel cache**: `.metadata` in the folder is a u64 with the total size,
+  readable although the entries are ollama's. NVIDIA's maximum is 4 GiB; the
+  cache of this machine's models is ~75 MB, so bigger never helps.
+  `scripts/move-cuda-cache.sh` moves it (sudo, restarts ollama).
+- `OLLAMA_KV_CACHE_DIR/_DISK_SIZE` are for MLX (Apple) only.
+- Values of `*KEY|TOKEN|SECRET|PASSW*` and URL credentials are masked in the
+  report; keep it that way, it is copied into chats.
+- UI: `web/config.js` (`#/config[/NAME]`); popup rows with `data-var` link to it.
+- Test: `tests/test_ollama_config.py` (fake systemd install).
 
 ## The sizing model (sizing.py) — calibrated, don't fiddle blindly
 
@@ -155,7 +187,8 @@ CPU offload path ok.
 - Selenium harness: `uv run python tests/shot.py [WxH] [scenario...]`
   → `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
   `WxH` sets the window size (e.g. `840x650`); scenarios incl.
-  simulate/live/tucked/verifytab/one/multi/bigctx/overload/empty.
+  simulate/live/tucked/verifytab/config/configvar/one/multi/bigctx/overload/empty.
+  `QFIT_BASE=http://127.0.0.1:8402` shoots a dev daemon (`qfit serve --port 8402`).
 - **Live is the DEFAULT mode** — `boot()` calls `enterLive()` after
   `route()`, so the board opens on the real ollama state; clicking a
   palette card offers a REAL load (confirm dialog), not a sim add.
@@ -168,7 +201,8 @@ CPU offload path ok.
   media queries (source-order override). Palette cap uses
   `min(px, Nvh)` so short windows don't get squeezed.
 - `node --check` each `qfit/web/*.js`; `uv run python -m unittest
-  tests/test_core.py tests/test_runtimes.py` needs neither ollama nor a GPU.
+  tests/test_core.py tests/test_runtimes.py tests/test_ollama_config.py` needs
+  neither ollama nor a GPU.
 - `ui.js` (palette, shortcut sheet) is shared with quant_lab; its classes are
   `kpal-*` because `.pal-*` belongs to the model palette.
 - `qfit/web/apple-touch-icon.png` is GENERATED from `logo.svg` (Omarchy
@@ -203,7 +237,7 @@ CPU offload path ok.
   `data-tipc` = live "model · part — GiB" title); `tipRich()` renders
   `NP_TIPS[id]` = `{t,b,s}` (title/body-html/`▸ sizing` footer) into
   `#tip.rich` (tt-t/tt-b/tt-s styling). `npRow`/`npMeter` take a tipid
-  as 4th/5th arg; `npSeg` auto-tips per `part` (`seg.*`); `.np-sec`
+  as 4th/5th arg, `npRow` a variable name as 5th (adds the file chip); `npSeg` auto-tips per `part` (`seg.*`); `.np-sec`
   headers can carry tipids too. `ollama.*` texts mirror
   `ollama serve --help` (0.40.21) — keep them sizing-framed, not
   encyclopedic. tip() and tipAnchor() must clear the `rich` class.

@@ -25,7 +25,7 @@ Sibling of [QuantFlow](../quant_flow) (agent flows) and
 | `rocm-smi` | optional | AMD GPU detection fallback |
 | `lspci` | optional | last-ditch GPU *names* (VRAM shows as unknown) |
 | `/etc/ollama.conf` (world-readable) | optional | ollama server env: KV type, default context (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
-| `systemctl` | optional | reads the `OLLAMA_*` variables of the ollama unit |
+| `systemctl`, `journalctl` | optional | the ollama unit, its drop-ins and env files; the server's startup log confirms what is really in use |
 | local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint |
 | `/proc/{meminfo,cpuinfo}`, `lscpu`, `sysctl` | fallback chain | RAM + CPU (works on Linux and macOS) |
 
@@ -114,7 +114,29 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
   card, disk tile and machine disk.
 
 - **Keys** — `ctrl k` adds a model, opens a loadout or a view · `l` live or
-  simulate · `/` registry · `f` fit · `v` verify · `o` optimize · `?` all.
+  simulate · `/` registry · `f` fit · `v` verify · `c` config · `o` optimize · `?` all.
+
+## ollama settings
+
+ollama has no config file: its settings are environment variables, spread over
+the systemd unit, drop-ins and `EnvironmentFile`s. **Config** (`c`) and
+`qfit config` put them in one place:
+
+- every setting with its value, the **file and line** it comes from, and what
+  it overrides
+- whether the **running server** really uses it (compared with its startup
+  log), needs a restart, or ignored it because of a typo
+- **checks** with the command that fixes them: shadowed settings, unknown
+  names, an open network address, a missing CUDA cache folder, a drive that may
+  not be mounted yet, lines systemd skips
+- the CUDA kernel cache, and the context each model opens with
+
+The MODEL STORE popup on the board shows the same origins next to each value.
+QuantFit only reads; it never changes your ollama setup. Values that look like
+secrets are masked.
+
+`scripts/move-cuda-cache.sh <folder>` moves the CUDA kernel cache to another
+drive (needs sudo, restarts ollama, undoes itself when a step fails).
 
 ## Runtime monitoring
 
@@ -142,6 +164,9 @@ monitor-only.
 
 ```bash
 uv run qfit hw                        # detected GPUs/RAM/CPU/disk + ollama env
+uv run qfit config                    # ollama settings, their files, checks
+uv run qfit config keep_alive         # one setting: value, origin, how to change it
+uv run qfit config --check --json     # for scripts; exit 2 = needs attention
 uv run qfit models                    # installed models + resolved arch
 uv run qfit search qwen3              # registry search
 uv run qfit tags qwen3.5              # registry tag listing
@@ -167,6 +192,7 @@ the plan math), but ollama may push them to RAM on contention.
 ## API
 
 Everything the UI uses: `GET /api/hw` (detected hardware + ollama env),
+`GET /api/ollama/config` (settings, origins, checks), `GET /api/ollama/contexts`,
 `GET /api/models` (installed + `ps` state), `POST /api/plan`,
 `POST /api/verify`, `GET /api/verifications`, `GET|PUT|DELETE
 /api/loadouts`, `GET /api/registry/search|tags`, `POST /api/models/pull`,
@@ -248,6 +274,7 @@ faulted mmap — RSS is a lower bound that grows with real inference
 
 ```
 qfit/hw.py       hardware detect (nvidia-smi → rocm-smi → lspci, /proc, sysctl)
+qfit/ollama_config.py  ollama settings: files, precedence, checks (read-only)
 qfit/runtimes/   observation providers: normalized ollama + llama.cpp residency
 qfit/ollama.py   ollama REST client (tags/show/ps/load/pull)
 qfit/registry.py ollama.com scrape (search + tags + detail)
@@ -262,6 +289,8 @@ qfit/web/        vanilla JS/SVG UI (machine.js draws the computer,
 tests/test_core.py  sizing, config, auth, API (no ollama needed)
 tests/shot.py    selenium screenshot harness (uv run python tests/shot.py)
 tests/test_runtimes.py  runtime-provider unit tests (uv run python -m unittest tests/test_runtimes.py)
+tests/test_ollama_config.py  settings resolver tests (fake systemd install)
+scripts/move-cuda-cache.sh   move the CUDA kernel cache to another drive
 qfit/service.py  generated systemd user unit
 skills/quantfit/     agent playbook (SKILL.md)
 ```

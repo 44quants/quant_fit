@@ -2,7 +2,7 @@
 Usage: uv run python tests/shot.py [WxH] [scenario...] — writes tests/shots/*.png
 e.g. `shot.py 840x700 simulate` shoots at a 840px-wide window.
 """
-import json, sys, time, subprocess, urllib.request
+import json, os, sys, time, subprocess, urllib.request
 from pathlib import Path
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
@@ -10,7 +10,7 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.action_chains import ActionChains
 
-BASE = "http://127.0.0.1:8401"
+BASE = os.environ.get("QFIT_BASE", "http://127.0.0.1:8401")   # e.g. a dev daemon on another port
 OUT = Path(__file__).parent / "shots"
 OUT.mkdir(exist_ok=True)
 TOKEN = Path("~/.config/quantfit/token").expanduser().read_text().strip()
@@ -137,6 +137,18 @@ def verifytab(d):
         time.sleep(0.6)
     except Exception:
         pass
+
+@scenario
+def config(d):
+    """ollama settings, their files and the checks"""
+    d.get(BASE + "/#/config"); d.refresh()
+    time.sleep(2.0)
+
+@scenario
+def configvar(d):
+    """deep link to one setting, opened"""
+    d.get(BASE + "/#/config/OLLAMA_HOST"); d.refresh()
+    time.sleep(2.0)
 
 @scenario
 def drag(d):

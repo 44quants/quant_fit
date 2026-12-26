@@ -23,7 +23,7 @@ from fastapi.responses import (JSONResponse, RedirectResponse,
 from pydantic import BaseModel
 
 from .webui import Assets, page
-from . import __version__, registry, sizing
+from . import __version__, ollama_config, registry, sizing
 from .config import Config, ensure_token
 from .db import DB
 from .hw import Gpu, Hardware, detect, ollama_server_env, runner_vram
@@ -310,6 +310,35 @@ class State:
                 g.used_gb = max(0.0, g.used_gb - rel)
             hw.ram_used_gb = max(0.0, hw.ram_used_gb - ram_part)
 
+    def ollama_config(self) -> dict:
+        """Every ollama setting with the file it comes from."""
+        gpus = [g for g in self.hw().gpus if not g.virtual]
+        return ollama_config.report(self.cfg.ollama_conf, self.cfg.ollama_url,
+                                    n_gpus=len(gpus))
+
+    def contexts(self) -> list[dict]:
+        """The context each installed model opens with when a request names
+        none, and what decides it: the model's own num_ctx beats the server."""
+        server = _int(ollama_server_env(self.cfg.ollama_conf)
+                      .get("OLLAMA_CONTEXT_LENGTH"))
+        rows = []
+        for m in self.tags():
+            name = m.get("name") or ""
+            try:
+                a = self.arch(name)
+            except Exception:       # one broken model must not hide the rest
+                rows.append({"name": registry_name(name), "error": True})
+                continue
+            native, baked = _int(a.get("ctx_native")), _int(a.get("ctx_modelfile"))
+            want = baked or server
+            rows.append({
+                "name": registry_name(name), "baked": baked or None,
+                "native": native or None,
+                "opens_at": min(want, native) if want and native else want or None,
+                "from": "model" if baked else "server" if server else "default",
+                "capped": bool(want and native and want > native)})
+        return sorted(rows, key=lambda r: r["name"].lower())
+
     def predicted_vram(self, plan: dict) -> dict[str, dict]:
         """model name → predicted {vram_gb, ram_gb} from a plan result."""
         out: dict[str, dict] = {}
@@ -515,6 +544,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             },
             "endpoints": {
                 "GET /api/hw": "detected hardware + ollama server env",
+                "GET /api/ollama/config": "every ollama setting: value, the file and "
+                                          "line it comes from, what it overrides, what "
+                                          "the running server uses, plus checks[] with "
+                                          "fix commands (read-only)",
+                "GET /api/ollama/contexts": "default context per installed model and "
+                                            "what decides it",
                 "GET /api/models": "local models (size, quant, arch, ps state)",
                 "GET /api/models/{name}/arch": "full arch detail incl. remote",
                 "GET /api/registry/search?q=": "search ollama.com",
@@ -571,6 +606,17 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "ollama_up": version != "?",
                 "reserve": {"gpu_gb": state.cfg.gpu_reserve_gb,
                             "ram_gb": state.cfg.ram_reserve_gb}}
+
+    @app.get("/api/ollama/config")
+    def ollama_cfg():
+        return state.ollama_config()
+
+    @app.get("/api/ollama/contexts")
+    def ollama_contexts():
+        try:
+            return {"models": state.contexts()}
+        except httpx.HTTPError as e:
+            return JSONResponse({"error": f"ollama unreachable: {e}"}, 502)
 
     # ---------------- models
 
