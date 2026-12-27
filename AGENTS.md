@@ -51,7 +51,7 @@ curl -H "$H" :8401/api/hw            # detected hardware + ollama env
 curl -H "$H" :8401/api/ollama/config    # every setting: value, file:line, overrides, checks
 curl -H "$H" :8401/api/ollama/contexts  # default ctx per model and what decides it
 curl -H "$H" :8401/api/models        # palette: installed + normalized ollama ps rows
-curl -H "$H" :8401/api/runtime       # runtime-neutral live instances (ollama + llama.cpp)
+curl -H "$H" :8401/api/runtime       # runtime-neutral live instances (ollama + llama.cpp + Basalt)
 curl -H "$H" -X POST :8401/api/plan -d '{"models":[{"name":"llama3.1:8b","ctx":8192}]}'
 curl -H "$H" ':8401/api/resolve?name=smollm2:135m'   # remote GGUF probe
 curl -H "$H" ':8401/api/registry/search?q=qwen3'
@@ -176,7 +176,9 @@ CPU offload path ok.
   provider also measures runner RSS per pid (deduped across per-GPU
   nvidia-smi rows); LIVE adds RSS beyond the ps host share as a `host`
   segment, never as CPU-offload `weights`. Providers enabled by
-  config.toml `runtime_providers` (default ollama + llama.cpp).
+  config.toml `runtime_providers` (default ollama + llama.cpp + basalt).
+  `basalt.py` reuses the llama.cpp probes; it pairs the `serve.server`
+  front end (address) with its `basalt --serve` child (memory).
   Unit tests: `uv run python -m unittest -v tests/test_runtimes.py`.
 - Unload UX: ollama marks stopping by leaving ps `expires_at` in the
   past (often while a generation is still in flight). The ollama

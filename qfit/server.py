@@ -30,7 +30,7 @@ from .hw import Gpu, Hardware, detect, ollama_server_env, runner_vram
 from .ollama import (OllamaClient, model_name_ok, registry_name, base_tag,
                      canon_name)
 from .runtimes import (RuntimeRegistry, OllamaRuntimeProvider,
-                       LlamaCppProvider)
+                       LlamaCppProvider, BasaltProvider)
 from . import resolve, verify as verify_mod
 from .verify import VerifyEvent
 
@@ -149,6 +149,8 @@ class State:
             providers.append(self.ollama_runtime)
         if "llama.cpp" in enabled or "llamacpp" in enabled:
             providers.append(LlamaCppProvider())
+        if "basalt" in enabled:
+            providers.append(BasaltProvider())
         self.runtime_registry = RuntimeRegistry(providers)
 
     def hw(self, max_age: float = 10.0) -> Hardware:
@@ -564,7 +566,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "POST /api/models/{name}/unload": "evict from VRAM",
                 "GET /api/ps": "resident ollama models (raw)",
                 "GET /api/runtime": "runtime-neutral resident model snapshot "
-                                     "(ollama + discovered llama.cpp servers)",
+                                     "(ollama + discovered llama.cpp and Basalt servers)",
                 "GET|PUT|DELETE /api/loadouts[/{name}]": "saved plans",
                 "GET /api/events": "SSE: pull/verify progress",
             },
@@ -671,7 +673,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/runtime")
     def runtime(refresh: bool = False):
-        """Runtime-neutral residency snapshot (ollama + local llama.cpp)."""
+        """Runtime-neutral residency snapshot (ollama + local llama.cpp and Basalt)."""
         return state.runtime_snapshot(max_age=0 if refresh else None)
 
     # ---------------- registry

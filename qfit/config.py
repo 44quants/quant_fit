@@ -40,7 +40,7 @@ class Config:
     ram_reserve_gb: float = 4.0      # keep the OS breathing
     ollama_conf: str = "/etc/ollama.conf"
     # observation providers enabled for LIVE/runtime monitoring
-    runtime_providers: list[str] = field(default_factory=lambda: ["ollama", "llama.cpp"])
+    runtime_providers: list[str] = field(default_factory=lambda: ["ollama", "llama.cpp", "basalt"])
 
 
 def load() -> Config:

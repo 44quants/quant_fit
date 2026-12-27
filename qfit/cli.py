@@ -264,12 +264,21 @@ def _until(expires_at: str | None) -> str:
 
 @app.command()
 def ps():
-    """What's resident in VRAM right now."""
+    """What's loaded right now: ollama models, llama.cpp and Basalt servers."""
+    from .runtimes import BasaltProvider, LlamaCppProvider
+    enabled = set(_cfg().runtime_providers)
+    servers = [i for p in (LlamaCppProvider(), BasaltProvider()) if p.name in enabled
+               for i in p.instances()]
     try:
         rows = _ollama().ps()
     except Exception as e:
-        con.print(f"[red]ollama unreachable: {escape(str(e))}"); raise typer.Exit(1)
-    t = Table(title="ollama ps")
+        con.print(f"[red]ollama unreachable: {escape(str(e))}")
+        if not servers:
+            raise typer.Exit(1)
+        rows = []
+    if not rows and not servers:
+        con.print("[dim]nothing is loaded"); return
+    t = Table()
     for c in ("name", "size", "vram", "ctx", "processor", "until"):
         t.add_column(c)
     partial = False
@@ -288,6 +297,11 @@ def ps():
                   f"{vram/1e9:.1f} GB",
                   str(p.get("context_length") or "?"),
                   proc or "?", _until(p.get("expires_at")))
+    for s in servers:           # GiB measured, shown in GB like ollama's
+        gb = 1024 ** 3 / 1e9
+        t.add_row(escape(s.name), f"{s.size_gb * gb:.1f} GB", f"{s.vram_gb * gb:.1f} GB",
+                  str(s.context_length or "?"), s.processor,
+                  f"{s.provider}, {s.status}")
     con.print(t)
     if partial:
         con.print("[dim]'CPU' share counts host-mmap'd tensors (PLE/expert "

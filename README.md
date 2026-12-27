@@ -27,6 +27,7 @@ Sibling of [QuantFlow](../quant_flow) (agent flows) and
 | `/etc/ollama.conf` (world-readable) | optional | ollama server env: KV type, default context (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
 | `systemctl`, `journalctl` | optional | the ollama unit, its drop-ins and env files; the server's startup log confirms what is really in use |
 | local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint |
+| local Basalt servers | optional | the same for Basalt, plus the current speed while it writes |
 | `/proc/{meminfo,cpuinfo}`, `lscpu`, `sysctl` | fallback chain | RAM + CPU (works on Linux and macOS) |
 
 Everything degrades gracefully — a field that can't be probed shows as
@@ -69,7 +70,7 @@ ollama_conf    = "/etc/ollama.conf"
 
 # observation providers for the LIVE/runtime monitor; planning, pulling
 # and verification remain ollama-specific
-runtime_providers = ["ollama", "llama.cpp"]
+runtime_providers = ["ollama", "llama.cpp", "basalt"]
 
 # GPUs the probe can't see (remote rigs, what-if planning) — drawn on the
 # board, counted by the planner, never "measured" in verify/live
@@ -100,11 +101,11 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
   bars, headroom, `✓ tested on hardware` when the exact loadout+ctx was
   verified before, and collapsed warnings when many models offload.
 - **LIVE** — nav toggle that renders the board from real runtime state
-  (2.5 s poll, paused in a hidden tab): ollama through `/api/ps`, standalone llama.cpp servers via
+  (2.5 s poll, paused in a hidden tab): ollama through `/api/ps`, standalone llama.cpp and Basalt servers via
   `/proc` + their HTTP endpoints, all measured per-process with
   nvidia-smi. Ollama cards can be unloaded with `×`; while the runner is
   exiting the button is disabled and the card says **Stopping…**.
-  External llama.cpp cards are monitor-only (endpoint, pid, slots, ctx,
+  Cards of those servers are monitor-only (endpoint, pid, slots, ctx,
   VRAM/RAM) because their lifecycle belongs to the launching process.
   **simulate this state** captures the ollama-managed set as an editable
   loadout; external servers stay outside the simulation as fixed system
@@ -159,6 +160,11 @@ line is used for these local probes but never copied into the API
 payload. Health `503` is shown as **loading**; a zombie is **stopping**.
 llama.cpp has no model-unload API, so instances are intentionally
 monitor-only.
+
+The Basalt provider works the same way, because Basalt answers on the same
+endpoints. A Basalt server is two processes: a Python front end that owns the
+address and a `basalt --serve` child that owns the video memory and the locked
+RAM. Both show as one card, with the speed and phase of the answer being written.
 
 ## CLI
 
@@ -275,7 +281,7 @@ faulted mmap — RSS is a lower bound that grows with real inference
 ```
 qfit/hw.py       hardware detect (nvidia-smi → rocm-smi → lspci, /proc, sysctl)
 qfit/ollama_config.py  ollama settings: files, precedence, checks (read-only)
-qfit/runtimes/   observation providers: normalized ollama + llama.cpp residency
+qfit/runtimes/   observation providers: normalized ollama, llama.cpp and Basalt residency
 qfit/ollama.py   ollama REST client (tags/show/ps/load/pull)
 qfit/registry.py ollama.com scrape (search + tags + detail)
 qfit/gguf.py     GGUF header + tensor-table parser, local & ranged remote

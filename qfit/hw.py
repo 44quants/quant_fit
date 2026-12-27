@@ -102,9 +102,9 @@ def _num(s: str) -> float | None:
 # ---------------------------------------------------------------- GPUs
 
 # inference runner process names — llama-server holds model VRAM for both
-# ollama and standalone llama.cpp servers. Runtime providers decide which
+# ollama and standalone llama.cpp servers, basalt for Basalt. Runtime providers decide which
 # process belongs to which runtime; this layer only measures bytes.
-RUNNER_COMMS = ("ollama", "llama-server", "llama_server", "rocm", "runner")
+RUNNER_COMMS = ("ollama", "basalt", "llama-server", "llama_server", "rocm", "runner")
 
 
 def _runner_model_arg(pid: int) -> str:

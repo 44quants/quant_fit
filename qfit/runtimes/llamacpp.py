@@ -104,7 +104,7 @@ class LlamaCppProvider:
         return out
 
     def _gguf_meta(self, path: str) -> dict:
-        if not path or not path.startswith("/") or not Path(path).exists():
+        if not path.endswith(".gguf") or not path.startswith("/") or not Path(path).exists():
             return {}
         try:
             st = os.stat(path)
@@ -151,6 +151,10 @@ class LlamaCppProvider:
                 out[key] = data
         return out
 
+    def _live(self, slots: list) -> dict:
+        """What the server is doing right now, when it tells."""
+        return {}
+
     def _instance(self, p: dict, gpu_rows: list[dict]) -> RuntimeInstance:
         args = p.get("cmdline") or []
         pid = p["pid"]
@@ -188,8 +192,8 @@ class LlamaCppProvider:
             alias = hf_repo.split(":", 1)[0].rsplit("/", 1)[-1]
         if not alias and model_path:
             alias = Path(model_path).name
-            if alias.lower().endswith(".gguf"):
-                alias = alias[:-5]
+            if alias.lower().endswith((".gguf", ".basalt")):
+                alias = alias.rsplit(".", 1)[0]
         name = alias or f"pid {pid}"
 
         gg = self._gguf_meta(model_path)
@@ -204,7 +208,7 @@ class LlamaCppProvider:
         if not ctx:
             ctx = as_int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
         if not ctx:
-            ctx = int_arg(args, "--ctx-size", "-c")
+            ctx = int_arg(args, "--ctx-size", "-c", "--max-context")
         total_slots = as_int(props.get("total_slots") or len(slots)
                              or int_arg(args, "--parallel", "-np") or 0)
         processing = sum(1 for s in slots
@@ -264,11 +268,12 @@ class LlamaCppProvider:
             "gguf_size_label": gg.get("general.size_label") or "",
             "build_info": props.get("build_info") or "",
             "sleeping": bool(props.get("is_sleeping")),
-            "cmd_ctx": int_arg(args, "--ctx-size", "-c"),
+            "cmd_ctx": int_arg(args, "--ctx-size", "-c", "--max-context"),
+            **self._live(slots),
             "cmd_parallel": int_arg(args, "--parallel", "-np"),
         }
         return RuntimeInstance(
-            key=f"llama.cpp:{key_src}",
+            key=f"{self.name}:{key_src}",
             provider=self.name,
             name=name,
             status=status,
@@ -303,8 +308,8 @@ class LlamaCppProvider:
                 out.append(self._instance(p, rows))
             except Exception as e:
                 out.append(RuntimeInstance(
-                    key=f"llama.cpp:pid{p['pid']}", provider=self.name,
-                    name=f"llama-server pid {p['pid']}", status="unreachable",
+                    key=f"{self.name}:pid{p['pid']}", provider=self.name,
+                    name=f"{self.name} pid {p['pid']}", status="unreachable",
                     pid=p["pid"], pids=[p["pid"]], can_unload=False,
                     detail=f"probe failed: {str(e)[:160]}"))
         return out

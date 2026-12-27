@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from qfit.runtimes import RuntimeInstance, RuntimeRegistry
+from qfit.runtimes import BasaltProvider, RuntimeInstance, RuntimeRegistry
 from qfit.runtimes.llamacpp import (LlamaCppProvider, arg_value, arg_values,
                                     connect_host, format_params, int_arg)
 from qfit.runtimes.ollama import OllamaRuntimeProvider, expired
@@ -190,6 +190,44 @@ class LlamaCppTests(unittest.TestCase):
                    return_value={"rss_kib": 0, "pss_kib": 0}):
             row = prov._instance(self._proc(), [])
         self.assertEqual(row.context_length, 8192)
+
+
+class BasaltTests(unittest.TestCase):
+    FRONT = {"pid": 10, "ppid": 1, "comm": "python", "state": "S", "exe": "/v/bin/python", "cmdline": [
+        "/v/bin/python", "-m", "serve.server", "--engine-bin", "/b/bin/basalt", "--model",
+        "/m/DS-1.750bpw-v2.basalt", "--host", "127.0.0.1", "--port", "8085", "--max-context", "65536"]}
+    ENGINE = {"pid": 11, "ppid": 10, "comm": "basalt", "state": "S", "exe": "/b/bin/basalt",
+              "cmdline": ["/b/bin/basalt", "--serve", "--model", "/m/DS-1.750bpw-v2.basalt"]}
+    OTHER = {"pid": 12, "ppid": 1, "comm": "bash", "state": "S", "exe": "/bin/bash",
+             "cmdline": ["bash", "serve-basalt.sh"]}
+
+    def _rows(self, procs, probe):
+        prov = BasaltProvider()
+        gpu = [{"pid": 11, "index": 0, "gib": 21.0, "blob": ""}, {"pid": 11, "index": 1, "gib": 23.0, "blob": ""}]
+        mem = lambda pid: {"rss_kib": (46 if pid == 11 else 0.1) * 1024 ** 2, "pss_kib": 0}
+        with patch("qfit.runtimes.basalt.scan_processes", return_value=procs), \
+             patch("qfit.runtimes.llamacpp.runner_procs", return_value=gpu), \
+             patch("qfit.runtimes.llamacpp.memory_info", side_effect=mem), \
+             patch.object(prov, "_probe", return_value=probe) as p:
+            return prov.instances(), p
+
+    def test_front_end_and_engine_are_one_server(self):
+        rows, probe = self._rows([self.OTHER, self.ENGINE, self.FRONT], {
+            "health_status": 200, "props": {"model_alias": "DS", "total_slots": 1,
+            "model_path": "/m/DS-1.750bpw-v2.basalt"}, "models": {}, "slots": [
+                {"n_ctx": 65536, "is_processing": True, "tok_s": 33.9, "ctx_used": 554, "request_state": "thinking"}]})
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(probe.call_args[0][0], "http://127.0.0.1:8085")
+        self.assertEqual((r.key, r.provider, r.status, r.pid, r.pids), ("basalt:DS@8085", "basalt", "ready", 11, [10, 11]))
+        self.assertEqual((r.vram_gb, r.ram_gb, r.context_length, r.quant), (44.0, 46.0, 65536, "1.75-bit"))
+        self.assertEqual((r.meta["tok_s"], r.meta["phase"], r.processing), (33.9, "thinking", 1))
+
+    def test_front_end_without_an_engine(self):
+        rows, _ = self._rows([self.FRONT], {"health_status": 503, "props": None, "models": None, "slots": None})
+        self.assertEqual((rows[0].status, rows[0].name, rows[0].context_length), ("loading", "DS-1.750bpw-v2", 65536))
+        rows, _ = self._rows([self.FRONT], {"health_status": 200, "props": {}, "models": {}, "slots": []})
+        self.assertEqual((rows[0].status, rows[0].detail), ("ready", "no model loaded"))
 
 
 class RegistryTests(unittest.TestCase):

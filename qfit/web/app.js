@@ -1447,7 +1447,7 @@ function renderLive() {
     const procLabel = m.processor || m.meta?.backend || '—';
     const procTip = partialGpu
       ? ` data-tip="ps counts host-RAM bytes as 'CPU' — ${realOffload ? 'here that share is offloaded layers: real CPU compute, slower inference' : 'for models with cpu-mapped tables that share is mmap\'d weights, not offloaded compute'}"`
-      : (!isOllama && m.meta?.backend ? ` data-tip="llama.cpp backend: ${esc(m.meta.backend)}"` : '');
+      : (!isOllama && m.meta?.backend ? ` data-tip="backend: ${esc(m.meta.backend)}"` : '');
     const endpointHost = (m.endpoint || '').replace(/^https?:\/\//, '');
     const stateRows = isOllama
       ? `<div class="llr"><span>until</span><b>${stopping ? 'when the runner exits' : esc(until(m.expires_at))}</b></div>`
@@ -1456,10 +1456,12 @@ function renderLive() {
         : (m.pid ? `<div class="llr"><span>process</span><b>pid ${m.pid}</b></div>` : ''));
     const slotsRow = !isOllama && m.total_slots
       ? `<div class="llr"><span>slots</span><b>${m.processing || 0} / ${m.total_slots} busy</b></div>` : '';
+    const speedRow = m.meta?.tok_s || m.meta?.phase
+      ? `<div class="llr"><span>now</span><b>${esc(m.meta.phase || 'busy')}${m.meta.tok_s ? ` · ${m.meta.tok_s} tok/s` : ''}${m.meta.ctx_used ? ` <span class="dim">· ${m.meta.ctx_used.toLocaleString()} tokens in context</span>` : ''}</b></div>` : '';
     const ctxRow = (() => {
       if (!m.context_length) return `<div class="llr"><span>ctx</span><b>—</b></div>`;
       if (!isOllama) {
-        const tip = `per-slot context reported by llama.cpp /slots${m.meta?.cmd_ctx ? `\n--ctx-size ${fmtCtx(m.meta.cmd_ctx)} sizes the server's KV pool` : ''}\n${m.total_slots ? `${m.total_slots} slot${m.total_slots === 1 ? '' : 's'} share that pool (exact split depends on unified-KV mode)` : ''}`;
+        const tip = `per-slot context reported by the server${m.meta?.cmd_ctx ? `\nstarted with ${fmtCtx(m.meta.cmd_ctx)}` : ''}\n${m.total_slots ? `${m.total_slots} slot${m.total_slots === 1 ? '' : 's'} share that pool (exact split depends on unified-KV mode)` : ''}`;
         return `<div class="llr"><span>ctx</span><b>${m.context_length.toLocaleString()} ` +
           `<i class="ctx-tag" data-tip="${esc(tip)}">(server)</i></b></div>`;
       }
@@ -1484,7 +1486,8 @@ function renderLive() {
     let noteHtml = '';
     if (!isOllama) {
       const notes = [];
-      if (m.meta?.cpu_moe) notes.push('cpu-mapped expert tables — compute split by tensor override');
+      if (m.meta?.cpu_moe) notes.push(provider === 'basalt' ? 'experts live on the GPUs and in RAM, the rest is read from disk when needed' : 'cpu-mapped expert tables — compute split by tensor override');
+      if (m.detail) notes.push(esc(m.detail));
       if (!m.can_unload) notes.push('monitor-only — lifecycle belongs to the server process');
       if (notes.length) noteHtml = `<div class="llr"><span>note</span><b class="dim">${notes.join('<br>')}</b></div>`;
     } else if (partialGpu && cmGb > 0.3) {
@@ -1499,7 +1502,7 @@ function renderLive() {
       + (vramDiff ? ` <i class="ctx-tag" data-tip="${esc(measTip)}">(measured)</i>` : '') + `</b></div>`
       + `<div class="llr"><span>ram</span><b data-tip="${esc(isOllama ? 'host memory in use — the larger of the ollama-reported host share and measured runner RSS' : 'proportional host memory (PSS) · plain RSS after it')}">${fmtSize(liveHostRam(m))}${m.ram_rss_gb && Math.abs((m.ram_rss_gb || 0) - liveHostRam(m)) > 0.05 ? ` <span class="dim">· ${fmtSize(m.ram_rss_gb)} rss</span>` : ''}</b></div>`
       + `<div class="llr"><span>processor</span><b${procTip}>${esc(procLabel)}</b></div>`
-      + stateRows + slotsRow + ctxRow + noteHtml
+      + stateRows + slotsRow + speedRow + ctxRow + noteHtml
       + `</div>`;
     d.appendChild(b);
     body.appendChild(d);

@@ -20,7 +20,7 @@ class RuntimeInstance:
     the model file on disk.
     """
     key: str                       # stable, collision-free UI/segment identity
-    provider: str                  # ollama | llama.cpp | future runtime
+    provider: str                  # ollama | llama.cpp | basalt
     name: str                      # human-facing model/server name
     status: str = "ready"          # ready | loading | stopping | unreachable
     size_gb: float = 0.0
