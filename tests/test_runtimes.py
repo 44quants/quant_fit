@@ -1,14 +1,20 @@
 """Unit tests for runtime observation providers (stdlib unittest)."""
 from __future__ import annotations
 
+import json
+import struct
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from qfit.runtimes import BasaltProvider, RuntimeInstance, RuntimeRegistry
+from qfit.runtimes.basalt import metric, read_pack
 from qfit.runtimes.llamacpp import (LlamaCppProvider, arg_value, arg_values,
-                                    connect_host, format_params, int_arg)
-from qfit.runtimes.ollama import OllamaRuntimeProvider, expired
+                                    connect_host, file_parts, format_params, int_arg)
+from qfit.runtimes.ollama import OllamaRuntimeProvider, expired, weights_on_disk
+from qfit.runtimes.proc import mapped_files
 
 
 class ParseTests(unittest.TestCase):
@@ -228,6 +234,80 @@ class BasaltTests(unittest.TestCase):
         self.assertEqual((rows[0].status, rows[0].name, rows[0].context_length), ("loading", "DS-1.750bpw-v2", 65536))
         rows, _ = self._rows([self.FRONT], {"health_status": 200, "props": {}, "models": {}, "slots": []})
         self.assertEqual((rows[0].status, rows[0].detail), ("ready", "no model loaded"))
+
+
+class OnDiskTests(unittest.TestCase):
+    """Weights in neither VRAM nor RAM. The numbers are measured ones."""
+    KIB = 1024 ** 2
+
+    def test_smaps_counts_only_the_model_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "my model.gguf"
+            model.touch()
+            (Path(d) / "7").mkdir()
+            (Path(d) / "7" / "smaps").write_text(
+                f"7f00-7f10 r--s 00001000 00:2a 99    {model.resolve()}\nSize:   13750312 kB\nRss:    208 kB\n"
+                "Pss:    104 kB\nVmFlags: rd sh\n7f20-7f30 r-xp 00000000 00:2a 5     /usr/lib/libcuda.so\n"
+                "Size:   5000 kB\nRss:    5000 kB\n7f40-7f50 rw-p 00000000 00:00 0 \nSize:   9000 kB\nRss:    9000 kB\n")
+            with patch("qfit.runtimes.proc.PROC", Path(d)):
+                self.assertEqual(mapped_files(7, {str(model)}), {"size_kib": 13750312, "rss_kib": 208})
+                self.assertEqual(mapped_files(7, {"/other.gguf"}), {"size_kib": 0, "rss_kib": 0})
+                self.assertIsNone(mapped_files(8, {str(model)}))
+
+    def test_file_parts(self):
+        self.assertEqual(file_parts("/m/x.gguf"), ["/m/x.gguf"])
+        self.assertEqual(file_parts("/m/x-00001-of-00003.gguf"),
+                         [f"/m/x-0000{i}-of-00003.gguf" for i in (1, 2, 3)])
+
+    def test_ollama_estimate(self):
+        qwen4 = {"weights_gb": 33.59, "cpu_weights_gb": 13.38}
+        self.assertAlmostEqual(weights_on_disk(qwen4, 1.0, 0.34), 13.27)
+        # layers offloaded to the CPU are read into RAM: nothing left on the disk
+        bielik = {"weights_gb": 6.26, "cpu_weights_gb": 0.069}
+        self.assertEqual(weights_on_disk(bielik, 3.367 / 6.849, 3.39), 0.0)
+        self.assertEqual(weights_on_disk({"weights_gb": 2.46, "cpu_weights_gb": 0}, 1.3 / 2.935, 1.94), 0.0)
+
+    def _llama(self, mapped, rss, vram, file):
+        with patch("qfit.runtimes.llamacpp.mapped_files",
+                   return_value={"size_kib": mapped * self.KIB, "rss_kib": rss * self.KIB}):
+            parts, est = LlamaCppProvider()._on_disk({"pid": 1}, ["/m"], file, vram, {})
+        return round(parts["weights"], 2), est
+
+    def test_llamacpp_mapped_minus_resident(self):
+        self.assertEqual(self._llama(13.38, 0.0, 20.8, 33.6), (13.38, False))
+        self.assertEqual(self._llama(0, 0, 20.0, 20.0), (0, False))
+        # one range over the whole file: 40 GiB of it are on the GPUs
+        self.assertEqual(self._llama(100, 30, 40, 100), (30, True))
+
+    def _pack(self, path, sections):
+        head, body, at = bytearray(4096), b"", 4096
+        head[:16] = struct.pack("<8sII", b"BASALTMF", 3, len(sections))
+        for i, (name, data) in enumerate(sections.items()):
+            size = data if isinstance(data, int) else len(data)
+            head[64 + 128 * i:64 + 128 * i + 80] = struct.pack("<64sQQ", name.encode(), at + len(body), size)
+            body += b"" if isinstance(data, int) else data
+        Path(path).write_bytes(head + body)
+
+    def test_basalt_table_and_spilled_experts(self):
+        gib = 1024 ** 3
+        prom = ('# TYPE basalt_experts gauge\nbasalt_experts_spilled{model="DS"} 6400\n'
+                'basalt_experts_spilled_bytes{model="DS"} 74602905600\nbasalt_experts{model="DS"} 15360\n')
+        self.assertEqual(metric(prom, "basalt_experts"), 15360)
+        self.assertIsNone(metric(prom, "basalt_expert"))
+        with tempfile.TemporaryDirectory() as d:
+            path = f"{d}/m.basalt"
+            self._pack(path, {"meta": b"{}", "experts": 96 * gib, "engram": 150 * gib})
+            prov, p = BasaltProvider(), {"pid": 11, "front_pid": 10, "engine_cmdline": ["basalt", "--serve"]}
+            look = lambda p, text: prov._on_disk(p, [path], 250, 44, {"metrics": text})
+            self.assertEqual(look(p, prom), ({"n-gram table": 150, "experts": 40}, True))
+            in_ram = {**p, "engine_cmdline": ["basalt", "--ple-io", "ram"]}
+            self.assertEqual(look(in_ram, prom), ({"experts": 40}, True))
+            self.assertEqual(look(p, "basalt_experts 15360\n"), ({"n-gram table": 150}, False))
+            self.assertEqual(look(p, ""), (None, False))                     # server doesn't tell
+            self.assertEqual(look({**p, "front_pid": 11}, prom), (None, False))    # no engine
+            # qwen4exp packs keep the table among the plain tensors
+            self._pack(path, {"meta": json.dumps({"tensors": {"per_layer_token_embd.weight": {"bytes": 7}}}).encode()})
+            self.assertEqual(read_pack(path), {"experts": 0, "ngram": 7, "parts": 0})
 
 
 class RegistryTests(unittest.TestCase):

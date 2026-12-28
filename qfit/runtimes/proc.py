@@ -137,5 +137,30 @@ def memory_info(pid: int) -> dict:
     return out
 
 
+def mapped_files(pid: int, paths: set[str]) -> dict | None:
+    """KiB of these files mapped by a process, and how much of that is in RAM.
+
+    llama.cpp unmaps what it copied to a GPU, so mapped - resident is what
+    only the disk holds. None when the maps are not ours to read (another
+    user's process); zeros when the files are not mapped, i.e. were read whole.
+    """
+    want = {os.path.realpath(p) for p in paths}
+    size = rss = 0.0
+    mine = False
+    try:
+        with open(PROC / str(pid) / "smaps") as f:
+            for line in f:
+                head, _, rest = line.partition(" ")
+                if not head.endswith(":"):           # address range: a new mapping
+                    mine = "".join(line.rstrip("\n").split(None, 5)[5:]) in want
+                elif mine and head == "Size:":
+                    size += float(rest.split()[0])
+                elif mine and head == "Rss:":
+                    rss += float(rest.split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return {"size_kib": size, "rss_kib": rss}
+
+
 def kib_to_gib(x: float) -> float:
     return x / 1024 ** 2

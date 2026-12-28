@@ -121,6 +121,13 @@ def simulate(d):
     time.sleep(2.0)
 
 @scenario
+def simcard(d):
+    """captured state with the first model card opened (knobs, file size, placement)"""
+    simulate(d)
+    d.find_element(By.CSS_SELECTOR, ".lm-head").click()
+    time.sleep(0.6)
+
+@scenario
 def tucked(d):
     """collapse the palette strip → machine gets the whole height"""
     b = d.find_element(By.CSS_SELECTOR, "#pal-shrink")

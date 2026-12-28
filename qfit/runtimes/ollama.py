@@ -12,6 +12,23 @@ from .proc import is_ollama_runner, kib_to_gib, memory_info
 from .types import RuntimeInstance
 
 GiB = 1024 ** 3
+# libraries the runner maps (CUDA, ggml): file pages in RAM that are not weights.
+# Measured 0.23 GiB with 0.4 MB of a model resident.
+RUNNER_LIBS_GIB = 0.23
+DISK_NOISE_GIB = 0.15       # below this the estimate can't tell it from zero
+
+
+def weights_on_disk(arch: dict, gpu_frac: float, rss_file_gib: float) -> float:
+    """GiB of weights a runner reads from disk when needed.
+
+    The runner belongs to another user, so its maps are not readable. What it
+    maps is known though: the CPU-side tables plus the layers that didn't go to
+    a GPU. RssFile says how much of that is in RAM.
+    """
+    table = float(arch.get("cpu_weights_gb") or 0)
+    layers = max(0.0, float(arch.get("weights_gb") or 0) - table) * (1 - min(1.0, gpu_frac))
+    left = table + layers - max(0.0, rss_file_gib - RUNNER_LIBS_GIB)
+    return left if left > DISK_NOISE_GIB else 0.0
 
 
 def expired(expires_at: str | None, now: float | None = None) -> bool:
@@ -113,7 +130,7 @@ class OllamaRuntimeProvider:
             return {}
         blob2name = self._blob2name(ps)
         shares = self._shares(ps)
-        out = {n: {"rss": 0.0, "pss": 0.0, "pids": set()} for n in shares}
+        out = {n: {"rss": 0.0, "pss": 0.0, "file": 0.0, "pids": set()} for n in shares}
         uniq = {}
         for r in rows:
             uniq.setdefault(r["pid"], r.get("blob", ""))
@@ -128,6 +145,7 @@ class OllamaRuntimeProvider:
             if n in shares:
                 out[n]["rss"] += rss
                 out[n]["pss"] += pss
+                out[n]["file"] += kib_to_gib(mem.get("file_kib", 0.0))
                 out[n]["pids"].add(pid)
                 mapped.add(n)
             elif n is None:
@@ -163,14 +181,13 @@ class OllamaRuntimeProvider:
                         else f"{round(frac * 100)}% GPU")
             meas = by_model.get(cn) or {}
             ctx = p.get("context_length") or 0
-            native, mf, tag = 0, 0, ""
-            if ctx and self.arch_lookup:
+            tag, a = "", {}
+            if self.arch_lookup:
                 try:
                     a = self.arch_lookup(name) or {}
-                    native = a.get("ctx_native") or 0
-                    mf = a.get("ctx_modelfile") or 0
                 except Exception:
-                    native, mf = 0, 0
+                    a = {}
+            native, mf = a.get("ctx_native") or 0, a.get("ctx_modelfile") or 0
             if ctx:
                 if native and ctx == native:
                     tag = "native"
@@ -188,6 +205,11 @@ class OllamaRuntimeProvider:
             rmem = mem_by_model.get(cn) or {}
             ram_live_gib = max(ram_alloc_gib, rmem.get("rss", 0.0))
             pids = sorted(rmem.get("pids") or [])
+            base, _, mtag = name.partition(":")
+            file_gib = sum(l.get("size", 0) for l in gguf.local_manifest_layers(
+                base, mtag or "latest", _value(self.models_dir))) / GiB
+            disk = weights_on_disk(a, vram / size, rmem["file"]) \
+                if pids and size and a.get("weights_gb") else None
             out.append(RuntimeInstance(
                 key=cn,
                 provider=self.name,
@@ -200,6 +222,9 @@ class OllamaRuntimeProvider:
                 ram_alloc_gb=ram_alloc_gib,
                 vram_meas_gb=meas_tot,
                 vram_per_gpu=meas,
+                file_gb=file_gib,
+                disk_gb=disk,
+                disk_est=True,
                 context_length=ctx,
                 ctx_tag=tag,
                 ctx_native=native,

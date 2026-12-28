@@ -8,6 +8,7 @@ through llama-server's own HTTP endpoints.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,8 @@ import httpx
 
 from ..gguf import read_local_meta
 from ..hw import runner_procs
-from .proc import (is_ollama_runner, kib_to_gib, memory_info,
-                   scan_processes)
+from .proc import (PROC, is_ollama_runner, kib_to_gib, mapped_files,
+                   memory_info, scan_processes)
 from .types import RuntimeInstance
 
 
@@ -82,6 +83,24 @@ def hostport(host: str, port: int) -> str:
         else f"{host}:{port}"
 
 
+def file_parts(path: str) -> list[str]:
+    """All files of a model: name-00001-of-00004.gguf stands for four."""
+    m = re.fullmatch(r"(.*-)\d{5}(-of-(\d{5})\.gguf)", path)
+    if not m:
+        return [path]
+    return [f"{m[1]}{i:05d}{m[2]}" for i in range(1, int(m[3]) + 1)]
+
+
+def size_gib(paths: list[str]) -> float:
+    total = 0
+    for p in paths:
+        try:
+            total += os.path.getsize(p)
+        except OSError:
+            pass
+    return total / 1024 ** 3
+
+
 class LlamaCppProvider:
     name = "llama.cpp"
 
@@ -136,6 +155,13 @@ class LlamaCppProvider:
         except httpx.HTTPError:
             return 0, None
 
+    def _get_text(self, url: str, api_key: str = "") -> str:
+        try:
+            r = self._http.get(url, headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
+            return r.text if r.status_code == 200 else ""
+        except httpx.HTTPError:
+            return ""
+
     def _probe(self, base: str, api_key: str = "") -> dict:
         """Small, non-sensitive slice of llama-server's HTTP state."""
         out = {"health_status": 0, "health": None, "props": None,
@@ -150,6 +176,34 @@ class LlamaCppProvider:
             if c == 200:
                 out[key] = data
         return out
+
+    def _files(self, args: list[str], model_path: str, pid: int) -> list[str]:
+        """The files this server loads: model (all parts), projector, draft model."""
+        found = [model_path, *arg_values(args, "--mmproj", "-mm"),
+                 *arg_values(args, "--model-draft", "-md")]
+        try:
+            cwd = os.readlink(PROC / str(pid) / "cwd")
+        except OSError:
+            cwd = "/"
+        return [os.path.join(cwd, f) for p in found if p for f in file_parts(p)]
+
+    def _on_disk(self, p: dict, files: list[str], file_gib: float, vram: float,
+                 probe: dict) -> tuple[dict[str, float] | None, bool]:
+        """({part: GiB} the server reads from disk when needed, is it an estimate).
+
+        llama.cpp keeps one range mapped, from the first to the last tensor that
+        stays off the GPU. With tensors picked by a rule, GPU tensors can lie in
+        between; what can't fit beside the VRAM in use is taken out again.
+        """
+        m = mapped_files(p["pid"], set(files))
+        if m is None:
+            return None, False
+        mapped = kib_to_gib(m["size_kib"])
+        left = mapped - kib_to_gib(m["rss_kib"])
+        both = mapped + vram - file_gib
+        if both > vram / 4:              # more than KV cache and buffers explain
+            return {"weights": max(0.0, left - both)}, True
+        return {"weights": left}, False
 
     def _live(self, slots: list) -> dict:
         """What the server is doing right now, when it tells."""
@@ -237,6 +291,10 @@ class LlamaCppProvider:
         rss = kib_to_gib(mem["rss_kib"])
         ram = kib_to_gib(mem["pss_kib"] or mem["rss_kib"])
         total = vram + ram
+        files = self._files(args, model_path, pid)
+        file_gib = size_gib(files)
+        parts, est = self._on_disk(p, files, file_gib, vram, probe) \
+            if file_gib and status == "ready" else (None, False)
 
         tensor_rules = arg_values(args, "--override-tensor", "-ot")
         cpu_tensors = [t for t in tensor_rules
@@ -283,6 +341,10 @@ class LlamaCppProvider:
             ram_rss_gb=rss,
             vram_meas_gb=vram if rows else None,
             vram_per_gpu=per_gpu,
+            file_gb=file_gib,
+            disk_gb=None if parts is None else sum(parts.values()),
+            disk_parts=parts or {},
+            disk_est=est,
             context_length=ctx,
             total_slots=total_slots,
             processing=processing,

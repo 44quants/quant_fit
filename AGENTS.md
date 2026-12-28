@@ -180,6 +180,17 @@ CPU offload path ok.
   `basalt.py` reuses the llama.cpp probes; it pairs the `serve.server`
   front end (address) with its `basalt --serve` child (memory).
   Unit tests: `uv run python -m unittest -v tests/test_runtimes.py`.
+- **File size / only on disk** (`file_gb`, `disk_gb`, `disk_parts`, `disk_est`
+  on `RuntimeInstance`; LIVE rows + footer): weights in neither VRAM nor RAM.
+  llama.cpp: mapped minus resident bytes of the model files in
+  `/proc/<pid>/smaps` (exact; it unmaps what went to the GPU). ollama: the
+  runner's maps are not readable, so `weights_on_disk()` = CPU-side tables +
+  offloaded layers − (`RssFile` − 0.23 GiB libraries); qwen4 13.35 vs 13.38 GiB
+  measured. Its 13 GiB table is in NO ollama number (`ps` size == size_vram).
+  Basalt reads with O_DIRECT, so /proc shows nothing: n-gram table from the
+  `.basalt` section table (unless `--ple-io ram`) + experts section × spilled
+  share from `/metrics`. Don't use its `experts_spilled_bytes`: it takes every
+  expert at the largest slot size (33-87 % too much; ours is within 10 %).
 - Unload UX: ollama marks stopping by leaving ps `expires_at` in the
   past (often while a generation is still in flight). The ollama
   provider normalizes that as `status="stopping"`, `can_unload=false`;
@@ -189,7 +200,7 @@ CPU offload path ok.
 - Selenium harness: `uv run python tests/shot.py [WxH] [scenario...]`
   → `tests/shots/*.png` (chromium + chromedriver at /usr/bin).
   `WxH` sets the window size (e.g. `840x650`); scenarios incl.
-  simulate/live/tucked/verifytab/config/configvar/one/multi/bigctx/overload/empty.
+  simulate/simcard/live/tucked/verifytab/config/configvar/one/multi/bigctx/overload/empty.
   `QFIT_BASE=http://127.0.0.1:8402` shoots a dev daemon (`qfit serve --port 8402`).
 - **Live is the DEFAULT mode** — `boot()` calls `enterLive()` after
   `route()`, so the board opens on the real ollama state; clicking a

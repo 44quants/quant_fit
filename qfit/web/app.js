@@ -413,6 +413,9 @@ const liveRows = () => {
 };
 const rowRam = m => m.ram_gb ?? Math.max(0, (m.size_gb || 0) - (m.vram_gb || 0));
 const liveHostRam = rowRam;
+// GiB the model's files take: from the runtime, else from the installed list
+const fileGib = m => m.file_gb || S.models.find(x => canon(x.name) === canon(m.name))?.size_gib || 0;
+const onDisk = m => m.disk_gb > 0.05 ? m.disk_gb : 0;
 function syncBusy() {
   const rows = liveRows();
   for (const [k, v] of Object.entries(S.busy)) {
@@ -1106,6 +1109,18 @@ function loadoutCard(l, planned) {
   parSel.setAttribute('data-tip', 'concurrent request slots — multiplies the KV cache');
   body.appendChild(knob(l, 'parallel', parSel));
 
+  // --- size of the files
+  const file = fileGib(l) || l.size_gib || (l.size_gb || 0) / 1.073741824;
+  if (file) {
+    const fr = H('div', 'lm-row');
+    fr.appendChild(H('label', null, 'file size'));
+    const v = H('span', 'val', `${fmtSize(file)}${l.downloaded === false ? ' <span class="dim">to download</span>' : ''}`);
+    v.style.width = 'auto';
+    v.setAttribute('data-tip', `what the model takes on the drive (${fmtSizeDec(file * 1.073741824)})`);
+    fr.appendChild(v);
+    body.appendChild(fr);
+  }
+
   // --- breakdown bar
   if (planned) {
     const br = H('div', 'lm-break');
@@ -1267,7 +1282,7 @@ function sysDigest(v) {
   }
   const cpuMap = (v?.models || []).reduce((a, m) => a + (m.cpu_weights_gb || 0), 0);
   if (!offGpu.length && cpuMap > 0.05)
-    lines.push(`<div class="sd-line dim" data-tip="PLE/expert side-tables live in host RAM — mmap'd + lazy-paged by design; compute still runs 100% on GPU">▣ ${cpuMap.toFixed(1)} GiB cpu-mapped in RAM — by design, not an offload</div>`);
+    lines.push(`<div class="sd-line dim" data-tip="PLE/expert side-tables are mapped from the file: rows are read from disk when needed and stay in RAM while there is room. The plan reserves RAM for all of it; compute still runs 100% on GPU">▣ ${cpuMap.toFixed(1)} GiB tables outside VRAM, read from disk as needed — by design, not an offload</div>`);
   if (ram && ru > rc)
     lines.push(`<div class="sd-line bad">⛔ over RAM by ${(ru - rc).toFixed(1)} GiB</div>`);
   return `<div class="sysd">${rows}${res}${lines.join('')}</div>`;
@@ -1497,10 +1512,19 @@ function renderLive() {
     } else if (partialGpu && ram > 0.3) {
       noteHtml = `<div class="llr"><span>note</span><b class="dim">ram share = likely cpu-mapped<br>tables — 'simulate' shows split</b></div>`;
     }
+    const file = fileGib(m), disk = onDisk(m), parts = Object.entries(m.disk_parts || {});
+    const diskTip = 'weights that are in neither VRAM nor RAM — read from the drive each time they are needed'
+      + (parts.length > 1 ? '\n' + parts.map(([k, gb]) => `· ${k} ${fmtSize(gb)}`).join('\n') : '')
+      + (m.disk_est ? (isOllama ? '\nestimate: tables ollama leaves out of VRAM, minus the file pages its runner has in RAM'
+        : '\nestimate, good to about 10%') : '')
+      + '\nvram and ram also hold caches, buffers and copies, so the rows can add up to more than the file';
     b.innerHTML = `<div class="lm-live-rows">`
+      + (file ? `<div class="llr"><span>file size</span><b data-tip="${esc(`what the model takes on the drive (${fmtSizeDec(file * 1.073741824)}), loaded or not${m.model_path ? `\n${m.model_path}` : ''}`)}">${fmtSize(file)}</b></div>` : '')
       + `<div class="llr"><span>vram</span><b>${fmtSize(measVram ?? (m.vram_gb || 0))}`
       + (vramDiff ? ` <i class="ctx-tag" data-tip="${esc(measTip)}">(measured)</i>` : '') + `</b></div>`
       + `<div class="llr"><span>ram</span><b data-tip="${esc(isOllama ? 'host memory in use — the larger of the ollama-reported host share and measured runner RSS' : 'proportional host memory (PSS) · plain RSS after it')}">${fmtSize(liveHostRam(m))}${m.ram_rss_gb && Math.abs((m.ram_rss_gb || 0) - liveHostRam(m)) > 0.05 ? ` <span class="dim">· ${fmtSize(m.ram_rss_gb)} rss</span>` : ''}</b></div>`
+      + (disk ? `<div class="llr"><span>only on disk</span><b class="warn" data-tip="${esc(diskTip)}">${m.disk_est ? '≈ ' : ''}${fmtSize(disk)}</b></div>`
+        + (parts.length > 1 ? parts.map(([k, gb]) => `<div class="llr sub"><span>└ ${esc(k)}</span><b>${fmtSize(gb)}</b></div>`).join('') : '') : '')
       + `<div class="llr"><span>processor</span><b${procTip}>${esc(procLabel)}</b></div>`
       + stateRows + slotsRow + speedRow + ctxRow + noteHtml
       + `</div>`;
@@ -1511,6 +1535,7 @@ function renderLive() {
   const vu = gs.reduce((a, s) => a + s.used_gb + s.system_gb, 0);
   const vc = gs.reduce((a, s) => a + s.capacity_gb, 0);
   const ram = liveSlots().find(s => s.kind === 'ram');
+  const diskSum = res.reduce((a, m) => a + onDisk(m), 0);
   const rows = res.map(m => {
     const key = rowKey(m);
     return `<div class="sd-row"><span class="sd-name" style="color:${colorFor(key)}" data-tip="${esc(m.name)} · ${esc(m.provider || 'ollama')}">${esc(dispName(key))}</span>`
@@ -1521,7 +1546,8 @@ function renderLive() {
     <div class="verdict ok"><span class="v-dot live"></span><span>LIVE — real inference state</span></div>
     <div class="sysd">${rows}
       <div class="sd-res">vram <b>${vu.toFixed(1)}<span class="dim">/${vc.toFixed(1)} GiB</span></b>
-        · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)} GiB</span></b></div>
+        · ram <b>${((ram?.used_gb || 0) + (ram?.system_gb || 0)).toFixed(1)}<span class="dim">/${(ram?.capacity_gb || 0).toFixed(1)} GiB</span></b>
+        ${diskSum ? `<span style="white-space:nowrap" data-tip="weights in neither VRAM nor RAM, read from the drive when needed">· disk <b>${diskSum.toFixed(1)}<span class="dim"> GiB</span></b></span>` : ''}</div>
       <div class="sd-line dim">read-only — nvidia-smi + /proc + runtime APIs; edits capture ollama into sim</div>
     </div>
     <div class="foot-acts">

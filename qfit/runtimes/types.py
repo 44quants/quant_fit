@@ -29,6 +29,10 @@ class RuntimeInstance:
     ram_rss_gb: float = 0.0        # plain resident-set size, when measurable
     ram_alloc_gb: float = 0.0      # runtime-reported host allocation/reservation
     vram_meas_gb: float | None = None
+    file_gb: float = 0.0           # the model's files on disk, 0 = unknown
+    disk_gb: float | None = None   # weights neither in VRAM nor RAM, read from disk when needed; None = unknown
+    disk_parts: dict[str, float] = field(default_factory=dict)   # what disk_gb is made of, when known
+    disk_est: bool = False         # disk_gb is derived, not read from the process
     vram_per_gpu: dict[int, float] = field(default_factory=dict)
     context_length: int = 0
     ctx_tag: str = ""
@@ -64,6 +68,10 @@ class RuntimeInstance:
             "ram_rss_gb": r(self.ram_rss_gb),
             "ram_alloc_gb": r(self.ram_alloc_gb),
             "vram_meas_gb": r(self.vram_meas_gb),
+            "file_gb": r(self.file_gb),
+            "disk_gb": r(self.disk_gb),
+            "disk_parts": {k: round(v, 2) for k, v in self.disk_parts.items()},
+            "disk_est": self.disk_est,
             "vram_per_gpu": {str(k): round(v, 3)
                              for k, v in self.vram_per_gpu.items()},
             "context_length": self.context_length,
