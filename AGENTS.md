@@ -155,8 +155,9 @@ CPU offload path ok.
 
 ## Conventions / gotchas
 
-- **Git**: commit straight to `main` and push there; no feature branches or pull
-  requests unless asked. Commit and push only when asked.
+- **Git**: when a change is done and its tests pass, commit it to `main` and push,
+  without asking first; then tell the user what was committed and pushed. No
+  feature branches or pull requests unless asked.
 - `_num()` in meta_to_arch takes **max of list values** — qwen4exp and
   gemma4 have per-layer metadata arrays.
 - GGUF BOOL arrays (etype 7) — `recurrent_layers`/`sliding_window_pattern`
