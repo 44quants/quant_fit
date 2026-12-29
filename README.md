@@ -25,7 +25,7 @@ Sibling of [QuantFlow](../quant_flow) (agent flows) and
 | `rocm-smi` | optional | AMD GPU detection fallback |
 | `lspci` | optional | last-ditch GPU *names* (VRAM shows as unknown) |
 | `/etc/ollama.conf` (world-readable) | optional | ollama server env: KV type, default context (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
-| `deploy/60-cpu-power.rules` | optional | the processor's power draw, which the kernel otherwise shows to root only. Once: `sudo cp deploy/60-cpu-power.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --action=change --subsystem-match=powercap` |
+| `deploy/60-cpu-power.rules` | optional | the processor's power draw, see [Processor power](#processor-power) |
 | `systemctl`, `journalctl` | optional | the ollama unit, its drop-ins and env files; the server's startup log confirms what is really in use |
 | local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint, current speed |
 | local Basalt servers | optional | the same for Basalt |
@@ -38,6 +38,24 @@ the board just draws no GPU blocks and every plan offloads to RAM.
 Python deps (resolved by `uv`): fastapi, uvicorn, httpx, typer, rich.
 Dev-only extras: pytest + selenium (needs **chromium** +
 **chromedriver** for the screenshot/e2e harness).
+
+### Processor power
+
+The processor counts its own energy, but the kernel shows that to root only.
+This opens it to the `wheel` group, once and for good:
+
+```bash
+sudo cp deploy/60-cpu-power.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger --action=change --subsystem-match=powercap
+```
+
+Once is enough for QuantFlow, QuantFit and QuantSieve, and you must be in `wheel`
+(`id` shows it). It asks for your password to copy the file; the password isn't
+stored, and the apps never run as root. The counter is locked by default because
+precise power readings can give away secrets of other programs (CVE-2020-8694);
+members of `wheel` can become root anyway. To undo it:
+`sudo rm /etc/udev/rules.d/60-cpu-power.rules`, then reboot.
 
 ## Install & run
 
@@ -94,8 +112,8 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
   each one against its limit. The cards' limit is a driver setting, not your
   power supply's rating. Board, memory, drives, fans and the supply's own
   losses are missing: nothing inside a PC measures them, only a socket meter.
-  The processor needs `deploy/60-cpu-power.rules` once, see
-  [Requirements](#requirements); without it the box says "gpus only".
+  The processor needs a one-time setup, see
+  [Processor power](#processor-power); without it the box says "gpus only".
 - **Palette** — installed models, search + tags from ollama.com for
   not-yet-pulled models (arch resolved from a range-fetched GGUF header,
   no download needed). Sort by name/size, asc/desc — persisted.
