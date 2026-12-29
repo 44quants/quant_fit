@@ -5,10 +5,13 @@ import time
 from datetime import datetime
 from typing import Callable
 
+import httpx
+
 from .. import gguf
 from ..hw import runner_procs
 from ..ollama import OllamaClient, canon_name
-from .proc import is_ollama_runner, kib_to_gib, memory_info
+from .proc import cmdline, is_ollama_runner, kib_to_gib, memory_info
+from .speed import SpeedMeter
 from .types import RuntimeInstance
 
 GiB = 1024 ** 3
@@ -58,6 +61,24 @@ class OllamaRuntimeProvider:
         self.models_dir = models_dir
         self.arch_lookup = arch_lookup
         self.env_lookup = env_lookup
+        self._speed = SpeedMeter()
+        self._http = httpx.Client(timeout=httpx.Timeout(0.5, connect=0.2))
+
+    def _live(self, pids: list[int]) -> dict:
+        """phase and tok/s, asked from the runner itself: ollama's API has
+        neither. Runners that are no llama-server just don't answer."""
+        for pid in pids:
+            args = cmdline(pid)
+            port = next((b for a, b in zip(args, args[1:]) if a == "--port"), "")
+            if not port.isdigit():
+                continue
+            try:
+                r = self._http.get(f"http://127.0.0.1:{port}/slots")
+                if r.status_code == 200 and (now := self._speed.read(pid, r.json())):
+                    return now
+            except (httpx.HTTPError, ValueError):
+                pass
+        return {}
 
     def runner_rows(self, rows: list[dict] | None = None) -> list[dict]:
         """nvidia-smi rows owned by ollama — never foreign llama-server copies."""
@@ -239,6 +260,7 @@ class OllamaRuntimeProvider:
                 can_unload=not stopping,
                 detail=(p.get("runner") or ""),
                 meta={"digest": p.get("digest", ""), "model": p.get("model", ""),
-                      "ram_pss_gb": round(rmem.get("pss", 0.0), 3)},
+                      "ram_pss_gb": round(rmem.get("pss", 0.0), 3),
+                      **self._live(pids)},
             ))
         return out

@@ -15,6 +15,7 @@ from qfit.runtimes.llamacpp import (LlamaCppProvider, arg_value, arg_values,
                                     connect_host, file_parts, format_params, int_arg)
 from qfit.runtimes.ollama import OllamaRuntimeProvider, expired, weights_on_disk
 from qfit.runtimes.proc import mapped_files
+from qfit.runtimes.speed import SpeedMeter
 
 
 class ParseTests(unittest.TestCase):
@@ -94,6 +95,50 @@ class OllamaAttributionTests(unittest.TestCase):
             rows = prov.instances()
         self.assertEqual(rows[0].status, "stopping")
         self.assertFalse(rows[0].can_unload)
+
+
+class SpeedTests(unittest.TestCase):
+    """The counters are what an ollama 27B runner really answered."""
+
+    def setUp(self):
+        self.now = 0.0
+        self.meter = SpeedMeter(clock=lambda: self.now)
+
+    def look(self, at, task, decoded, read=58258, ctx=94902, busy=True, server=1):
+        self.now = at
+        return self.meter.read(server, [{
+            "id": 0, "id_task": task, "is_processing": busy, "n_prompt_tokens": ctx,
+            "n_prompt_tokens_processed": read, "next_token": [{"n_decoded": decoded}]}])
+
+    def test_speed_is_the_difference_between_two_looks(self):
+        self.assertEqual(self.look(0, 7, 4495), {"phase": "writing", "ctx_used": 94902})
+        self.assertEqual(self.look(2, 7, 4629)["tok_s"], 67.0)
+
+    def test_only_the_present_counts(self):
+        self.look(0, 7, 100)
+        self.assertNotIn("tok_s", self.look(60, 7, 4000))       # nobody looked for a minute
+        self.assertEqual(self.look(62, 7, 4100)["tok_s"], 50.0)
+
+    def test_reading_and_the_next_request_start_over(self):
+        self.look(0, 7, 7190)
+        self.assertEqual(self.look(1, 8, 0, read=512), {"phase": "reading the prompt", "ctx_used": 94902})
+        self.assertEqual(self.look(2, 8, 0, read=1155)["tok_s"], 643.0)
+        self.assertNotIn("tok_s", self.look(3, 8, 29, read=1159))
+
+    def test_idle_and_strange_answers_are_quiet(self):
+        self.assertEqual(self.look(0, 7, 0, busy=False), {})
+        for bad in (None, {}, ["bad"], [{"is_processing": True, "next_token": []}][:0]):
+            self.assertEqual(self.meter.read(1, bad), {})
+
+    def test_ollama_asks_its_runner(self):
+        client = type("C", (), {"ps": lambda self: [], "base_url": "http://ollama"})()
+        prov = OllamaRuntimeProvider(client)
+        slots = [{"id": 0, "id_task": 1, "is_processing": True, "next_token": [{"n_decoded": 5}]}]
+        reply = type("R", (), {"status_code": 200, "json": lambda self: slots})()
+        with patch("qfit.runtimes.ollama.cmdline", return_value=["llama-server", "--port", "33213"]), \
+             patch.object(prov._http, "get", return_value=reply) as get:
+            self.assertEqual(prov._live([42])["phase"], "writing")
+        get.assert_called_once_with("http://127.0.0.1:33213/slots")
 
 
 class LlamaCppTests(unittest.TestCase):

@@ -143,7 +143,7 @@ class BasaltProvider(LlamaCppProvider):
             row.processor, row.detail = "—", "no model loaded"
         return row
 
-    def _live(self, slots: list) -> dict:
+    def _live(self, pid: int, slots: list) -> dict:
         busy = [s for s in slots if isinstance(s, dict) and s.get("is_processing")]
         if not busy:
             return {}

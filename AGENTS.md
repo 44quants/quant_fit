@@ -183,6 +183,11 @@ CPU offload path ok.
   `basalt.py` reuses the llama.cpp probes; it pairs the `serve.server`
   front end (address) with its `basalt --serve` child (memory).
   Unit tests: `uv run python -m unittest -v tests/test_runtimes.py`.
+- **Live speed** (`meta.tok_s`, `phase`, `ctx_used`; the "now" row): Basalt
+  reports it. llama-server only counts tokens in `/slots`, so `speed.py` takes
+  the difference between two looks (needs two polls, forgets after 8 s).
+  ollama's API has neither, but its runner IS a llama-server on a local port:
+  the provider reads the port from the runner's cmdline and asks it directly.
 - **File size / only on disk** (`file_gb`, `disk_gb`, `disk_parts`, `disk_est`
   on `RuntimeInstance`; LIVE rows + footer): weights in neither VRAM nor RAM.
   llama.cpp: mapped minus resident bytes of the model files in

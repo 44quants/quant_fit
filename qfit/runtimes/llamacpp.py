@@ -18,6 +18,7 @@ from ..gguf import read_local_meta
 from ..hw import runner_procs
 from .proc import (PROC, is_ollama_runner, kib_to_gib, mapped_files,
                    memory_info, scan_processes)
+from .speed import SpeedMeter
 from .types import RuntimeInstance
 
 
@@ -109,6 +110,7 @@ class LlamaCppProvider:
             timeout=httpx.Timeout(probe_timeout, connect=0.35),
             follow_redirects=False)
         self._meta_cache: dict[str, tuple[float, int, dict]] = {}
+        self._speed = SpeedMeter()
 
     def _servers(self) -> list[dict]:
         out = []
@@ -205,9 +207,9 @@ class LlamaCppProvider:
             return {"weights": max(0.0, left - both)}, True
         return {"weights": left}, False
 
-    def _live(self, slots: list) -> dict:
-        """What the server is doing right now, when it tells."""
-        return {}
+    def _live(self, pid: int, slots: list) -> dict:
+        """What the server is doing right now: phase, tok/s, tokens in context."""
+        return self._speed.read(pid, slots)
 
     def _instance(self, p: dict, gpu_rows: list[dict]) -> RuntimeInstance:
         args = p.get("cmdline") or []
@@ -327,7 +329,7 @@ class LlamaCppProvider:
             "build_info": props.get("build_info") or "",
             "sleeping": bool(props.get("is_sleeping")),
             "cmd_ctx": int_arg(args, "--ctx-size", "-c", "--max-context"),
-            **self._live(slots),
+            **self._live(pid, slots),
             "cmd_parallel": int_arg(args, "--parallel", "-np"),
         }
         return RuntimeInstance(
