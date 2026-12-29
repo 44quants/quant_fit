@@ -1942,14 +1942,15 @@ const NP_TIPS = {
         about 50 s.` },
   // -------------------------------------------------- psu
   'psu.accel': { t: 'accelerator rail',
-    b: `the GPUs this PSU feeds — each can pull ~350 W under load, and a
-        split model draws on all of them at once.` },
+    b: `the cards whose power is added up here. A split model draws on all
+        of them at once.` },
   'psu.host': { t: 'host rail',
-    b: `the cpu this PSU feeds — the silicon behind cpu-served layers
-        and cpu-mapped tables.` },
+    b: `the silicon behind cpu-served layers and cpu-mapped tables. Its
+        power can't be read without root, so it isn't in these numbers.` },
   'psu.draw': { t: 'board power',
     b: `what the card draws right now against its power limit, straight
-        from nvidia-smi. Idle is 10-40 W; decoding sits near the limit.` },
+        from nvidia-smi. Idle is 10-40 W; decoding sits near the limit.
+        The limit is a driver setting, not your power supply's rating.` },
   'psu.est': { t: 'estimated peak draw',
     b: `n × 350 W (gpus) + ~175 W (host). This rig reports no power
         sensor, so it's a planning guess, not a measurement.` },
@@ -2085,7 +2086,7 @@ function nodePopContent(sel) {
         + '<button class="np-go">all settings and where they come from →</button>';
     } else out.body += '<div class="np-warn">restart qfit serve to see where these come from</div>';
   } else if (sel.kind === 'psu') {
-    out.title = 'PSU · POWER DELIVERY';
+    out.title = 'GPU POWER';
     const nGpu = (hw.gpus || []).length;
     const watts = (hw.gpus || []).filter(g => g.power_w != null);
     out.body = `<div class="np-sec">▸ rails</div>`

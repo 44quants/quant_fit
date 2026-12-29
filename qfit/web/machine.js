@@ -320,7 +320,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
     }
   }
 
-  // ---------------- right column: MODEL STORE over PSU
+  // ---------------- right column: MODEL STORE over GPU POWER (drawn as a PSU)
   // Together they match the CPU frame height (46..234) so the top row
   // reads as one band, and the GPUs below get the full board width.
   const rcX = 714, rcW = 226;
@@ -338,7 +338,7 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   el('rect', { x: 46, y: 56, width: (rcW - 58) * Math.min(1, diskPct / 100), height: 7, rx: 3.5,
                fill: diskPct > 90 ? 'var(--red)' : 'var(--dim)' }, disk);
   txt(disk, 46, 76, `${fmtSize(hw.disk_free_gb)} free`, 'mch-cap');
-  // pending downloads note (inside the box now — the column below is PSU)
+  // pending downloads note (inside the box now — the column below is GPU POWER)
   const pulling = opts.pulling || {};
   const pullNames = Object.keys(pulling).filter(k =>
     !['done', 'error', 'stale'].includes(pulling[k].status));
@@ -357,12 +357,13 @@ export function drawMachine(svg, hw, slots, colors, opts = {}) {
   const psu = el('g', { transform: `translate(${rcX},${psuY})` }, board);
   clickable(psu, { kind: 'psu' });
   el('rect', { x: 0, y: 0, width: rcW, height: psuH, rx: 8, class: 'dev-frame' }, psu);
-  txt(psu, 16, 24, 'PSU', 'mch-title');
+  // what the cards draw and may draw: nothing here knows the real PSU's rating
+  txt(psu, 16, 24, 'GPU POWER', 'mch-title');
   const watts = (hw.gpus || []).reduce((a, g) => a + (g.power_w || 0), 0);
   const limit = (hw.gpus || []).reduce((a, g) => a + (g.power_limit_w || 0), 0);
   if (watts) {
     txt(psu, 16, 42, `${watts.toFixed(0)} W`, 'mch-big');
-    txt(psu, 70, 42, `of ${limit.toFixed(0)} W`, 'mch-cap');
+    txt(psu, 70, 42, `of ${limit.toFixed(0)} W max`, 'mch-cap');
     el('rect', { x: 16, y: 49, width: 130, height: 3, rx: 1.5, class: 'bar-track' }, psu);
     el('rect', { x: 16, y: 49, width: Math.min(130, 130 * watts / (limit || watts)), height: 3, rx: 1.5, fill: 'var(--accent)' }, psu);
   } else txt(psu, 16, 44, 'powering the fit', 'mch-cap');
