@@ -25,9 +25,10 @@ Sibling of [QuantFlow](../quant_flow) (agent flows) and
 | `rocm-smi` | optional | AMD GPU detection fallback |
 | `lspci` | optional | last-ditch GPU *names* (VRAM shows as unknown) |
 | `/etc/ollama.conf` (world-readable) | optional | ollama server env: KV type, default context (`OLLAMA_CONTEXT_LENGTH`), sched-spread, `OLLAMA_MODELS` |
+| `deploy/60-cpu-power.rules` | optional | the processor's power draw, which the kernel otherwise shows to root only. Once: `sudo cp deploy/60-cpu-power.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --action=change --subsystem-match=powercap` |
 | `systemctl`, `journalctl` | optional | the ollama unit, its drop-ins and env files; the server's startup log confirms what is really in use |
-| local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint |
-| local Basalt servers | optional | the same for Basalt, plus the current speed while it writes |
+| local `llama-server` processes | optional | standalone llama.cpp instances in LIVE — process memory, per-GPU VRAM, health, slots, endpoint, current speed |
+| local Basalt servers | optional | the same for Basalt |
 | `/proc/{meminfo,cpuinfo}`, `lscpu`, `sysctl` | fallback chain | RAM + CPU (works on Linux and macOS) |
 
 Everything degrades gracefully — a field that can't be probed shows as
@@ -88,6 +89,13 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
   every component is **clickable** → a btop-style inspector (per-model
   segment bars, engine env, planned-vs-live numbers). Hover any segment
   or model chip to highlight its footprint across the board.
+- **PSU box** — what the power supply feeds right now, as far as it can be
+  measured: the graphics cards (nvidia-smi) plus the processor. Click it for
+  each one against its limit. The cards' limit is a driver setting, not your
+  power supply's rating. Board, memory, drives, fans and the supply's own
+  losses are missing: nothing inside a PC measures them, only a socket meter.
+  The processor needs `deploy/60-cpu-power.rules` once, see
+  [Requirements](#requirements); without it the box says "gpus only".
 - **Palette** — installed models, search + tags from ollama.com for
   not-yet-pulled models (arch resolved from a range-fetched GGUF header,
   no download needed). Sort by name/size, asc/desc — persisted.
@@ -103,7 +111,8 @@ saved loadouts), `gguf-cache/` (range-fetched remote headers).
 - **LIVE** — nav toggle that renders the board from real runtime state
   (2.5 s poll, paused in a hidden tab): ollama through `/api/ps`, standalone llama.cpp and Basalt servers via
   `/proc` + their HTTP endpoints, all measured per-process with
-  nvidia-smi. Ollama cards can be unloaded with `×`; while the runner is
+  nvidia-smi. While a model reads or writes, its card shows how many tokens
+  per second it does at that moment. Ollama cards can be unloaded with `×`; while the runner is
   exiting the button is disabled and the card says **Stopping…**.
   Cards of those servers are monitor-only (endpoint, pid, slots, ctx,
   VRAM/RAM) because their lifecycle belongs to the launching process.
@@ -296,6 +305,7 @@ tests/test_core.py  sizing, config, auth, API (no ollama needed)
 tests/shot.py    selenium screenshot harness (uv run python tests/shot.py)
 tests/test_runtimes.py  runtime-provider unit tests (uv run python -m unittest tests/test_runtimes.py)
 tests/test_ollama_config.py  settings resolver tests (fake systemd install)
+deploy/60-cpu-power.rules    udev rule: lets `wheel` read the processor's power
 scripts/move-cuda-cache.sh   move the CUDA kernel cache to another drive
 qfit/service.py  generated systemd user unit
 skills/quantfit/     agent playbook (SKILL.md)

@@ -1945,12 +1945,20 @@ const NP_TIPS = {
     b: `the cards whose power is added up here. A split model draws on all
         of them at once.` },
   'psu.host': { t: 'host rail',
-    b: `the silicon behind cpu-served layers and cpu-mapped tables. Its
-        power can't be read without root, so it isn't in these numbers.` },
+    b: `the silicon behind cpu-served layers and cpu-mapped tables.` },
   'psu.draw': { t: 'board power',
     b: `what the card draws right now against its power limit, straight
         from nvidia-smi. Idle is 10-40 W; decoding sits near the limit.
         The limit is a driver setting, not your power supply's rating.` },
+  'psu.cpu': { t: 'processor power',
+    b: `what the processor draws right now, from its own energy counter,
+        against what it is rated for. Turbo goes well above that.` },
+  'psu.nocpu': { t: 'processor power',
+    b: `the kernel shows the processor's energy counter to root only.
+        deploy/60-cpu-power.rules opens it, see the README.` },
+  'psu.rest': { t: 'the rest of the PC',
+    b: `board, memory, drives, fans and the power supply's own losses.
+        Nothing in the PC measures them; only a socket meter does.` },
   'psu.est': { t: 'estimated peak draw',
     b: `n × 350 W (gpus) + ~175 W (host). This rig reports no power
         sensor, so it's a planning guess, not a measurement.` },
@@ -2086,7 +2094,7 @@ function nodePopContent(sel) {
         + '<button class="np-go">all settings and where they come from →</button>';
     } else out.body += '<div class="np-warn">restart qfit serve to see where these come from</div>';
   } else if (sel.kind === 'psu') {
-    out.title = 'GPU POWER';
+    out.title = `PSU · ${hw.cpu_power_w != null ? 'GPU + CPU' : 'GPU'} POWER`;
     const nGpu = (hw.gpus || []).length;
     const watts = (hw.gpus || []).filter(g => g.power_w != null);
     out.body = `<div class="np-sec">▸ rails</div>`
@@ -2096,6 +2104,11 @@ function nodePopContent(sel) {
         ? watts.map(g => npMeter(`gpu ${g.index}`, g.power_w / (g.power_limit_w || 350),
             `${g.power_w.toFixed(0)} / ${(g.power_limit_w || 0).toFixed(0)} W`, '', 'psu.draw')).join('')
         : npRow('est draw', `~${nGpu * 350 + 175} W peak, no power sensor`, 'dim wrap', 'psu.est'))
+      + (hw.cpu_power_w != null
+        ? npMeter('cpu', hw.cpu_power_w / (hw.cpu_tdp_w || 125),
+            `${hw.cpu_power_w.toFixed(0)}${hw.cpu_tdp_w ? ` / ${hw.cpu_tdp_w.toFixed(0)}` : ''} W`, '', 'psu.cpu')
+        : npRow('cpu', 'not readable', 'dim', 'psu.nocpu'))
+      + npRow('rest of the PC', 'not measured', 'dim', 'psu.rest')
       + `<div class="np-sec" data-tipid="sec.leds">▸ status leds</div>`
       + npRow('flash attn', envOn(env.OLLAMA_FLASH_ATTENTION ?? cfgVar('OLLAMA_FLASH_ATTENTION')?.running) ? '<span class="ok">●</span> on' : '<span class="bad">●</span> off', '', 'ollama.fa')
       + npRow('spread sched', envOn(env.OLLAMA_SCHED_SPREAD) ? '<span class="ok">●</span> on' : '<span class="dim">●</span> off', '', 'ollama.spread')

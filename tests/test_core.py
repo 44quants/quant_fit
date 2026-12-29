@@ -24,6 +24,33 @@ def machine(*free):
                        ram_total_gb=64, ram_used_gb=8)
 
 
+class CpuPower(unittest.TestCase):
+    """The processor's energy counter, when we may read it."""
+
+    def test_watts_from_two_looks(self):
+        with tempfile.TemporaryDirectory() as td:
+            def zone(name, uj, what="package-0"):
+                z = Path(td) / name
+                z.mkdir(exist_ok=True)
+                for f, v in (("name", what), ("energy_uj", uj), ("max_energy_range_uj", 10**9),
+                             ("constraint_0_max_power_uw", 125_000_000)):
+                    (z / f).write_text(f"{v}\n")
+            now = [100.0]
+            with patch.object(hw, "RAPL", Path(td)), patch.object(hw, "_prev_uj", None), \
+                 patch.object(hw, "_cpu_w", None), patch.object(hw.time, "monotonic", lambda: now[0]):
+                self.assertEqual(hw._cpu_power(), (None, None))         # nobody lets us
+                zone("intel-rapl:0", 900_000_000)
+                zone("intel-rapl:0:0", 1, "core")
+                self.assertEqual(hw._cpu_power(), (None, 125.0))
+                now[0] += 2
+                zone("intel-rapl:0", 100_000_000)                       # it started over
+                self.assertEqual(hw._cpu_power(), (100.0, 125.0))
+                now[0] += 0.1                                           # another page asks
+                self.assertEqual(hw._cpu_power(), (100.0, 125.0))
+                (Path(td) / "intel-rapl:0" / "energy_uj").unlink()
+                self.assertEqual(hw._cpu_power()[0], None)
+
+
 class Context(unittest.TestCase):
     """OLLAMA_CONTEXT_LENGTH is a default, not a cap (checked against 0.40)."""
 

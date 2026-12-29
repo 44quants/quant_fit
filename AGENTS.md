@@ -188,6 +188,11 @@ CPU offload path ok.
   the difference between two looks (needs two polls, forgets after 8 s).
   ollama's API has neither, but its runner IS a llama-server on a local port:
   the provider reads the port from the runner's cmdline and asks it directly.
+- **PSU box** (`machine.js`, popup kind `psu`): GPU draw + `cpu_power_w` from
+  `hw._cpu_power()`, the RAPL counter in `/sys/class/powercap/intel-rapl:N`
+  between two looks. Root-only until `deploy/60-cpu-power.rules` is installed;
+  then None and the box says "gpus only". The user wants it called PSU; keep
+  saying what isn't in it. QuantFlow and QuantSieve use the same rule.
 - **File size / only on disk** (`file_gb`, `disk_gb`, `disk_parts`, `disk_est`
   on `RuntimeInstance`; LIVE rows + footer): weights in neither VRAM nor RAM.
   llama.cpp: mapped minus resident bytes of the model files in

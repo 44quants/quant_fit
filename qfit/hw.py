@@ -12,6 +12,7 @@ entries append GPUs the probe can't see (remote rigs, planning what-ifs).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -53,6 +54,8 @@ class Hardware:
     cpu_cores: int = 0
     cpu_threads: int = 0
     cpu_pct: float = 0.0          # instantaneous utilisation 0-100
+    cpu_power_w: float | None = None   # None: its counter isn't open to us
+    cpu_tdp_w: float | None = None     # what it is rated for; turbo goes above
     load1: float = 0.0
     load5: float = 0.0
     load15: float = 0.0
@@ -340,6 +343,36 @@ def _cpu_load() -> tuple[float, tuple[float, float, float]]:
     return round(pct, 1), tuple(round(x, 2) for x in la)
 
 
+RAPL = Path("/sys/class/powercap")
+_prev_uj: tuple[float, list[int]] | None = None     # (when, µJ per socket)
+_cpu_w: float | None = None
+
+
+def _cpu_power() -> tuple[float | None, float | None]:
+    """(watts now, rated watts). The processor counts the energy it used; the
+    kernel shows that to root only, until deploy/60-cpu-power.rules is installed."""
+    global _prev_uj, _cpu_w
+    now, uj, top, tdp = time.monotonic(), [], [], 0.0
+    try:
+        # one zone per socket; "intel-rapl:0:0" is a part of it
+        for z in sorted(RAPL.glob("intel-rapl:*")):
+            if z.name.count(":") == 1 and (z / "name").read_text().startswith("package"):
+                uj.append(int((z / "energy_uj").read_text()))
+                top.append(int((z / "max_energy_range_uj").read_text()))
+                with contextlib.suppress(OSError, ValueError):
+                    tdp += int((z / "constraint_0_max_power_uw").read_text()) / 1e6
+    except (OSError, ValueError):
+        uj = []
+    if not uj:
+        _prev_uj = _cpu_w = None
+    elif not _prev_uj or len(_prev_uj[1]) != len(uj):
+        _prev_uj = (now, uj)
+    elif now - _prev_uj[0] >= 0.5:          # several pages may ask at once
+        j = sum((b - a if b >= a else b - a + t) for a, b, t in zip(_prev_uj[1], uj, top)) / 1e6
+        _cpu_w, _prev_uj = round(j / (now - _prev_uj[0]), 1), (now, uj)
+    return _cpu_w, tdp or None
+
+
 # where the server keeps blobs when OLLAMA_MODELS is not set
 _MODEL_DIRS = ("~/.ollama/models", "/usr/share/ollama/.ollama/models",
                "/var/lib/ollama/.ollama/models", "/var/lib/ollama")
@@ -376,6 +409,7 @@ def detect(cfg: Config | None = None) -> Hardware:
     hw.ram_total_gb, hw.ram_used_gb = round(hw.ram_total_gb, 1), round(hw.ram_used_gb, 1)
     hw.cpu_name, hw.cpu_cores, hw.cpu_threads = _cached("cpu", 3600, _cpu)
     hw.cpu_pct, (hw.load1, hw.load5, hw.load15) = _cpu_load()
+    hw.cpu_power_w, hw.cpu_tdp_w = _cpu_power()
     hw.os_name = f"{platform.system()} {platform.release()}".strip()
     env = ollama_server_env(cfg.ollama_conf)
     models_dir = env.get("OLLAMA_MODELS", "")
