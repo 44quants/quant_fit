@@ -52,11 +52,11 @@ curl -H "$H" :8401/api/ollama/config    # every setting: value, file:line, overr
 curl -H "$H" :8401/api/ollama/contexts  # default ctx per model and what decides it
 curl -H "$H" :8401/api/models        # palette: installed + normalized ollama ps rows
 curl -H "$H" :8401/api/runtime       # runtime-neutral live instances (ollama + llama.cpp + Basalt)
-curl -H "$H" -X POST :8401/api/plan -d '{"models":[{"name":"llama3.1:8b","ctx":8192}]}'
+curl -H "$H" -X POST :8401/api/plan --json '{"models":[{"name":"llama3.1:8b","ctx":8192}]}'
 curl -H "$H" ':8401/api/resolve?name=smollm2:135m'   # remote GGUF probe
 curl -H "$H" ':8401/api/registry/search?q=qwen3'
-curl -H "$H" -X POST :8401/api/pulls -d '{"name":"smollm2:135m"}'
-curl -H "$H" -X POST :8401/api/verify -d '{"models":[...],"keep_loaded":false}'
+curl -H "$H" -X POST :8401/api/models/pull --json '{"name":"smollm2:135m"}'
+curl -H "$H" -X POST :8401/api/verify --json '{"models":[...],"keep_loaded":false}'
 curl -H "$H" :8401/api/verifications | :8401/api/loadouts
 curl -N -H "$H" :8401/api/events     # SSE: pull/verify progress
 ```
