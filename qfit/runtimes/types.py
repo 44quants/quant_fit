@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Runtime-neutral model residency types.
 
 A runtime provider reports what is actually loaded right now. Planning and

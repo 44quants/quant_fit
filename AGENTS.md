@@ -67,7 +67,7 @@ Read-only by design: QuantFit shows commands, the admin runs them.
 
 - **Precedence** (weakest first): built-in < `Environment=` in the unit, then
   drop-ins < each `EnvironmentFile=` in order. An EnvironmentFile beats EVERY
-  `Environment=` line, also one in `override.conf`. So on this machine
+  `Environment=` line, also one in `override.conf`. For example,
   `/etc/ollama-cuda.conf` > `/etc/ollama.conf` > `override.conf`.
 - **Proof from the running server**: `/proc/<pid>/environ` if readable, else the
   `server config` line in the journal of the current InvocationID. That line
@@ -82,7 +82,7 @@ Read-only by design: QuantFit shows commands, the admin runs them.
   decides how file and server values are compared.
 - **CUDA kernel cache**: `.metadata` in the folder is a u64 with the total size,
   readable although the entries are ollama's. NVIDIA's maximum is 4 GiB; the
-  cache of this machine's models is ~75 MB, so bigger never helps.
+  cache for six models was ~75 MB, so bigger never helps.
   `scripts/move-cuda-cache.sh` moves it (sudo, restarts ollama).
 - `OLLAMA_KV_CACHE_DIR/_DISK_SIZE` are for MLX (Apple) only.
 - Values of `*KEY|TOKEN|SECRET|PASSW*` and URL credentials are masked in the
@@ -155,9 +155,8 @@ CPU offload path ok.
 
 ## Conventions / gotchas
 
-- **Git**: when a change is done and its tests pass, commit it to `main` and push,
-  without asking first; then tell the user what was committed and pushed. No
-  feature branches or pull requests unless asked.
+- **Git**: run all tests before a commit. One change per commit, and say why in the
+  message.
 - `_num()` in meta_to_arch takes **max of list values** — qwen4exp and
   gemma4 have per-layer metadata arrays.
 - GGUF BOOL arrays (etype 7) — `recurrent_layers`/`sliding_window_pattern`

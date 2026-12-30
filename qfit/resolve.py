@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Resolve a model name (+ user knobs) into a sizing.ModelReq.
 
 Local models:  /api/tags size + /api/show model_info (the real gguf kv table).

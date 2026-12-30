@@ -1,7 +1,12 @@
 # QuantFit
 
-**Local Models Sizing** — see how ollama models will fit your GPUs, RAM
-and CPU *before* you load them.
+**Will this model fit my graphics card, and with how much context?** QuantFit
+answers before you download or load anything: it shows how ollama models will
+fit your GPUs, RAM and CPU.
+
+![The live view: models on two graphics cards](docs/img/live.png)
+
+*Four models writing at the same time on two RTX 3090 cards.*
 
 Drag models from the palette (locally installed, or straight from the
 ollama.com registry) onto a drawn machine — QuantFit predicts the real
@@ -12,8 +17,8 @@ nvidia-smi. A **LIVE** mode renders the board from the *real* machine
 state, read-only — resident ollama models plus standalone llama.cpp
 servers discovered on the host.
 
-Sibling of [QuantFlow](../quant_flow) (agent flows) and
-[QuantSieve](../quant_sieve) (benchmarks) — same stack, same look.
+Sibling of [QuantFlow](https://github.com/44quants/quant_flow) (agent flows) and
+[QuantSieve](https://github.com/44quants/quant_sieve) (benchmarks) — same stack, same look.
 
 ## Requirements
 
@@ -60,7 +65,7 @@ members of `wheel` can become root anyway. To undo it:
 ## Install & run
 
 ```bash
-git clone <repo> && cd quant_fit
+git clone https://github.com/44quants/quant_fit.git && cd quant_fit
 uv run qfit serve          # UI + API on http://127.0.0.1:8401
 uv run qfit token          # prints the auth token + a ready ?token= URL
 ```
@@ -328,3 +333,23 @@ scripts/move-cuda-cache.sh   move the CUDA kernel cache to another drive
 qfit/service.py  generated systemd user unit
 skills/quantfit/     agent playbook (SKILL.md)
 ```
+
+## Support
+
+This is a personal project, and **support is best effort**: I read issues when I
+have time, and can't promise answers, fixes or dates. If a prediction is wrong on
+your computer, a report with the output of `qfit hw` and `qfit verify`, the
+model and the ollama version helps most. Remove your token and private paths first.
+
+The numbers were calibrated on NVIDIA cards. AMD cards are detected, but the
+predictions weren't checked on one.
+
+## License
+
+Copyright (C) 2026 Krzysztof Suchcicki. QuantFit is free software under the
+[GNU AGPL, version 3 or later](LICENSE): you may use, change and share it. If you
+pass on a modified version, or let others use one over a network, offer them its
+source code under the same license. It comes without any warranty. QuantFit isn't
+affiliated with Ollama or NVIDIA.
+
+Part of [44quants](https://github.com/44quants).

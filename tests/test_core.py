@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Core tests — no ollama, no GPU needed. python -m unittest tests/test_core.py"""
 from __future__ import annotations
 

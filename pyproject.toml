@@ -3,6 +3,10 @@ name = "quantfit"
 version = "0.1.0"
 description = "Local Models Sizing — fit ollama models onto your GPUs/RAM/CPU before you load them"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Krzysztof Suchcicki" }]
+keywords = ["ollama", "llama.cpp", "gguf", "vram", "local-llm", "gpu"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -11,6 +15,9 @@ dependencies = [
     "typer>=0.12",
     "rich>=13.7",
 ]
+
+[project.urls]
+Source = "https://github.com/44quants/quant_fit"
 
 [project.scripts]
 qfit = "qfit.cli:app"

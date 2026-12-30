@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Where does each ollama setting come from? Read-only.
 
 ollama has no config file. Its settings are environment variables, and on a

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Runtime-provider registry — the extension point for non-ollama runtimes."""
 from __future__ import annotations
 

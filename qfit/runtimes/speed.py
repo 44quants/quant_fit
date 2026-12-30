@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tokens per second right now, from llama-server's /slots.
 
 llama-server (ollama's runner is one too) reports how many tokens a slot has

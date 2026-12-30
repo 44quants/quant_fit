@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Sizing engine — how big a model is in memory, and where it lands.
 
 Calibrated against ollama 0.40.21 and 0.40.25 on 2× RTX 3090, matching the

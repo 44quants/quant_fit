@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """llama.cpp runtime adapter — discover and observe local llama-server processes.
 
 The adapter is deliberately independent of ollama: it scans /proc, separates

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Verify predictions against reality — actually load the models in ollama,
 read back `ollama ps` + nvidia-smi deltas + runner RSS, and score it."""
 from __future__ import annotations

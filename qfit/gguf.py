@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """GGUF header extraction — local files and remote range requests.
 
 For a model that isn't pulled yet we still want its real architecture

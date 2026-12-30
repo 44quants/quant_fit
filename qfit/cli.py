@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """qfit — Local Models Sizing. CLI for QuantFit."""
 from __future__ import annotations
 
