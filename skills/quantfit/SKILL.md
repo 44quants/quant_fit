@@ -62,7 +62,7 @@ quant_sieve/quant_flow GPU jobs are active. Unloads afterwards unless
 
 ```bash
 qfit search qwen3 ; qfit tags qwen3.5
-curl -H "$H" ':8401/api/resolve?name=smollm2:135m'   # ranged GGUF probe
+curl -H "$H" 'localhost:8401/api/resolve?name=smollm2:135m'   # ranged GGUF probe
 ```
 
 Remote arch comes from the GGUF header range-fetch (~2MB; more when the
@@ -72,8 +72,8 @@ Stale caches predate fields — delete the dir if results look off.
 ## Runtime monitor
 
 ```bash
-curl -H "$H" :8401/api/runtime            # providers + normalized instances
-curl -H "$H" ':8401/api/runtime?refresh=1' # bypass the sub-second cache
+curl -H "$H" localhost:8401/api/runtime            # providers + normalized instances
+curl -H "$H" 'localhost:8401/api/runtime?refresh=1' # bypass the sub-second cache
 ```
 
 Rows carry `provider`, `key`, `status` (ready/loading/stopping), VRAM
