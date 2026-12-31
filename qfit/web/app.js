@@ -240,7 +240,7 @@ function showAbout() {
     <img src="/logo.svg" alt="">
     <div class="ab-t">QuantFit</div>
     <div class="ab-s">Local Models Sizing &amp; Monitoring</div>
-    <div class="ab-c">© 44quants · <a href="https://github.com/44quants/quant_fit" target="_blank" rel="noopener">source code</a> (AGPL)</div>
+    <div class="ab-c">© <a href="https://44quants.com" target="_blank" rel="noopener">44quants</a> · <a href="https://github.com/44quants/quant_fit" target="_blank" rel="noopener">source code</a> (AGPL)</div>
     <div class="dlg-a"><button>close</button></div>
   </div>`;
   const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };

@@ -84,6 +84,8 @@ nav .nav-about:hover { color: var(--fg); background: var(--bg3); }
 }
 .dlg.about .ab-s { color: var(--fg2); font-size: 12px; margin-top: 3px; }
 .dlg.about .ab-c { color: var(--dim); font-family: var(--mono); font-size: 10.5px; margin-top: 14px; }
+.dlg.about .ab-c a { color: var(--accent); text-decoration: none; }
+.dlg.about .ab-c a:hover { text-decoration: underline; }
 .dlg.about .dlg-a { justify-content: center; margin-top: 12px; }
 .loading { color: var(--dim); font-family: var(--mono); padding: 60px 10px; text-align: center; }
 h1 { font-size: 18px; font-weight: 700; margin: 0 0 4px; letter-spacing: -0.02em; }
